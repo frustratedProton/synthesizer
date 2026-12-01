@@ -7,7 +7,7 @@ namespace syn {
 
 constexpr float SAMPLE_RATE = 44100.0f;
 constexpr float MASTER_GAIN = 0.05f;
-constexpr float TWO_PI = 6.283185307f;
+constexpr float TWO_PI = 6.283185307f; // single cycle of sin wave
 
 class SynthCore {
 public:

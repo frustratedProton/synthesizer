@@ -1,55 +1,46 @@
-#include "core/synth.hpp"
-
 #include "raylib.h"
 
-#include <algorithm>
-#include <cstdint>
+#include <cmath>
+#include <iostream>
 
-static syn::SynthCore g_synth;
-
-static constexpr unsigned MAX_FRAMES = 4096;
-static float g_scratch[MAX_FRAMES * 2];
-
-static void audio_callback(void *buffer, unsigned int frames) {
-  auto *out = static_cast<int16_t *>(buffer);
-
-  while (frames > 0) {
-    const unsigned chunk = std::min(frames, MAX_FRAMES);
-
-    g_synth.process(g_scratch, static_cast<int>(chunk));
-
-    for (unsigned i = 0; i < chunk * 2; ++i) {
-      const float s = std::clamp(g_scratch[i], -1.0f, 1.0f);
-      out[i] = static_cast<int16_t>(s * 32767.0f);
-    }
-
-    out += chunk * 2;
-    frames -= chunk;
-  }
-}
+constexpr int SAMPLE_RATE = 44100;
+constexpr int SAMPLE_SIZE = 32;
+constexpr int CHANNELS = 1; // mono audio
+constexpr int BUFFER_SIZE = 2048;
+constexpr float PI_F = 3.14159265f;
+unsigned int synth_frame_count = 0;
 
 int main() {
-  InitWindow(480, 270, "synth");
+  InitWindow(480, 270, "SYNTH");
   SetTargetFPS(60);
 
   InitAudioDevice();
-  AudioStream stream = LoadAudioStream(44100, 16, 2);
-  SetAudioStreamCallback(stream, audio_callback);
+  SetAudioStreamBufferSizeDefault(BUFFER_SIZE);
+
+  AudioStream stream = LoadAudioStream(SAMPLE_RATE, SAMPLE_SIZE, CHANNELS);
   PlayAudioStream(stream);
 
-  while (!WindowShouldClose()) {
-    g_synth.set_gate(IsKeyDown(KEY_SPACE));
+  float buffer[2048];
 
+  while (!WindowShouldClose()) {
     BeginDrawing();
     ClearBackground(BLACK);
-    DrawText("HOLD SPACE", 20, 20, 20, RAYWHITE);
-    DrawText(IsKeyDown(KEY_SPACE) ? "[ on ]" : "[ off ]", 20, 60, 20,
-             IsKeyDown(KEY_SPACE) ? GREEN : DARKGRAY);
+
+    if (IsAudioStreamProcessed(stream)) {
+      for (int i = 0; i < BUFFER_SIZE; ++i) {
+        float time = (float)synth_frame_count / SAMPLE_RATE;
+        buffer[i] = (float)(sinf(2 * PI_F * time * 440.0f));
+        synth_frame_count++;
+      }
+      UpdateAudioStream(stream, buffer, BUFFER_SIZE);
+    }
+
     EndDrawing();
   }
 
   UnloadAudioStream(stream);
   CloseAudioDevice();
   CloseWindow();
+
   return 0;
 }

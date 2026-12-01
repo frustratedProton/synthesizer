@@ -6,9 +6,8 @@
 constexpr int SAMPLE_RATE = 44100;
 constexpr int SAMPLE_SIZE = 32;
 constexpr int CHANNELS = 1; // mono audio
-constexpr int BUFFER_SIZE = 2048;
+constexpr int BUFFER_SIZE = 1028;
 constexpr float PI_F = 3.14159265f;
-unsigned int synth_frame_count = 0;
 
 int main() {
   InitWindow(480, 270, "SYNTH");
@@ -20,7 +19,8 @@ int main() {
   AudioStream stream = LoadAudioStream(SAMPLE_RATE, SAMPLE_SIZE, CHANNELS);
   PlayAudioStream(stream);
 
-  float buffer[2048];
+  float buffer[1028];
+  unsigned int synth_frame_count = 0;
 
   while (!WindowShouldClose()) {
     BeginDrawing();
@@ -29,7 +29,11 @@ int main() {
     if (IsAudioStreamProcessed(stream)) {
       for (int i = 0; i < BUFFER_SIZE; ++i) {
         float time = (float)synth_frame_count / SAMPLE_RATE;
-        buffer[i] = (float)(sinf(2 * PI_F * time * 440.0f));
+        int semitone = (int)time;
+        float freq =
+            440.0f *
+            exp2(semitone / 12.0f); // semitone =  440 × 2^(semitones / 12)
+        buffer[i] = (sinf(2 * PI_F * time * freq));
         synth_frame_count++;
       }
       UpdateAudioStream(stream, buffer, BUFFER_SIZE);

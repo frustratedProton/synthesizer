@@ -21,14 +21,34 @@ int main() {
 
   float buffer[BUFFER_SIZE];
   float phase = 0.0f;
+  float amp = 0.0f;
+  int wave = 1;
 
   while (!WindowShouldClose()) {
+
+    if (IsKeyPressed(KEY_ONE))
+      wave = 0; // sine
+    if (IsKeyPressed(KEY_TWO))
+      wave = 1; // saw
+
     if (IsAudioStreamProcessed(stream)) {
       const bool gate = IsKeyDown(KEY_SPACE);
       for (int i = 0; i < BUFFER_SIZE; ++i) {
-        float amp = gate ? 0.5f : 0.0f;
+        const float target = gate ? 0.5f : 0.0f;
+        amp += (target - amp) * 0.001f;
 
-        buffer[i] = amp * sinf(phase);
+        const float sine = sinf(phase);
+        const float saw = phase / PI_F - 1.0f;
+
+        switch (wave) {
+        case 0:
+          buffer[i] = amp * sine;
+          break;
+        case 1:
+          buffer[i] = amp * saw;
+          break;
+        }
+
         phase += 2 * PI_F * 440.0f / SAMPLE_RATE;
         if (phase >= 2 * PI_F) {
           phase -= 2 * PI_F;
@@ -39,8 +59,7 @@ int main() {
 
     BeginDrawing();
     ClearBackground(BLACK);
-    DrawText(IsKeyDown(KEY_SPACE) ? "[ 440 Hz ]" : "HOLD SPACE", 20, 20, 20,
-             RAYWHITE);
+    DrawText(wave == 0 ? "1: SINE" : "2: SAW", 20, 20, 20, RAYWHITE);
     EndDrawing();
   }
 

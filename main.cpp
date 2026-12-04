@@ -33,6 +33,8 @@ float poly_blep(float t, float dt) {
   return 0.0f;
 }
 
+enum EnvState { ENV_IDLE, ENV_ATTACK, ENV_DECAY, ENV_SUSTAIN, ENV_RELEASE };
+
 int main() {
   InitWindow(480, 270, "SYNTH");
   SetTargetFPS(60);
@@ -45,13 +47,21 @@ int main() {
 
   float buffer[BUFFER_SIZE];
   float phase = 0.0f;
-  float amp = 0.0f;
   int wave = 0;
   float pulse_width = 0.5f;
   int curr_key = 0;
   float freq = 261.63f; // C4 note
   int octave = 0;
   bool blep = true;
+
+  float env = 0.0f;
+  EnvState env_state = ENV_IDLE;
+  bool prev_gate = false;
+
+  float attack_k = 0.005f;
+  float decay_k = 0.0005f;
+  float sustain = 0.6f;
+  float release_k = 0.0002f;
 
   while (!WindowShouldClose()) {
 
@@ -88,12 +98,55 @@ int main() {
     }
     const bool gate = (curr_key != 0) && IsKeyDown(curr_key);
 
+    if (gate && !prev_gate)
+      env_state = ENV_ATTACK; // off -> on
+    if (!gate && prev_gate && env_state != ENV_IDLE)
+      env_state = ENV_RELEASE; // on -> off
+
+    prev_gate = gate;
+
     if (IsAudioStreamProcessed(stream)) {
 
       for (int i = 0; i < BUFFER_SIZE; ++i) {
-        const float target = gate ? 0.15f : 0.0f;
-        const float k = gate ? 0.01f : 0.002f;
-        amp += (target - amp) * k;
+        float target = 0.0f, k = 0.0f;
+
+        switch (env_state) {
+        case ENV_ATTACK: {
+          target = 1.2f;
+          k = attack_k;
+          if (env >= 1.0f) {
+            env = 1.0f;
+            env_state = ENV_DECAY;
+          }
+          break;
+        }
+        case ENV_DECAY: {
+          target = sustain;
+          k = decay_k;
+          if (env <= sustain + 0.001f) {
+            env_state = ENV_SUSTAIN;
+          }
+          break;
+        }
+        case ENV_SUSTAIN: {
+          target = sustain;
+          k = decay_k;
+          break;
+        }
+        case ENV_RELEASE: {
+          target = 0.0f;
+          k = release_k;
+          if (env <= 0.0005f) {
+            env = 0.0f;
+            env_state = ENV_IDLE;
+          }
+          break;
+        }
+        case ENV_IDLE: {
+          break;
+        }
+        }
+        env += (target - env) * k;
 
         const float dt = freq / SAMPLE_RATE;
         const float t = phase / (2 * PI_F);
@@ -113,19 +166,20 @@ int main() {
           square -= poly_blep(t2, dt);
         }
 
+        float sample = 0.0f;
         switch (wave) {
         case 0:
-          buffer[i] = amp * sine;
+          sample = sine;
           break;
         case 1:
-          buffer[i] = amp * saw;
+          sample = saw;
           break;
         case 2:
-          buffer[i] = amp * square;
+          sample = square;
           break;
         }
 
-        // buffer[i] = amp * sine;
+        buffer[i] = 0.15f * env * sample;
         phase += 2 * PI_F * freq / SAMPLE_RATE;
         if (phase >= 2 * PI_F) {
           phase -= 2 * PI_F;

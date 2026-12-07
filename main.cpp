@@ -45,6 +45,8 @@ int main() {
   AudioStream stream = LoadAudioStream(SAMPLE_RATE, SAMPLE_SIZE, CHANNELS);
   PlayAudioStream(stream);
 
+  float env_amount = 3000.0f;
+
   float buffer[BUFFER_SIZE];
   float phase = 0.0f;
   int wave = 0;
@@ -62,6 +64,11 @@ int main() {
   float decay_k = 0.0005f;
   float sustain = 0.6f;
   float release_k = 0.0002f;
+
+  // filter stuff (state + knoobs)
+  float ftl_low = 0.0f, flt_band = 0.0f;
+  float cutoff_smooth = 100.0f;
+  bool filter_on = true;
 
   while (!WindowShouldClose()) {
 
@@ -89,6 +96,15 @@ int main() {
 
     if (IsKeyPressed(KEY_P))
       blep = !blep;
+
+    if (IsKeyPressed(KEY_F))
+      filter_on = !filter_on;
+
+    const float mx = GetMouseX() / 480.0f;
+    const float cutoff_target = 40.0f * exp2(mx * 7.8f);
+
+    const float my = GetMouseY() / 270.0f;
+    const float q = 0.05f + 1.55f * my;
 
     for (int k = 0; k < NUM_KEYS; ++k) {
       if (IsKeyPressed(KEYS[k].key)) {
@@ -177,6 +193,31 @@ int main() {
         case 2:
           sample = square;
           break;
+        }
+
+        cutoff_smooth += (cutoff_target - cutoff_smooth) * 0.002f;
+
+        // chamberlin's sf
+        // https://www.earlevel.com/main/2003/03/02/the-digital-state-variable-filter/
+        if (filter_on) {
+          float cut = cutoff_smooth + env_amount * env;
+          if (cut < 40.0f)
+            cut = 40.0f;
+          if (cut > 9000.0f)
+            cut = 9000.0f;
+
+          const float f = 2.0f * sinf(PI_F * cut / SAMPLE_RATE);
+
+          ftl_low += f * flt_band;
+          const float high = sample - ftl_low - q * flt_band;
+          flt_band += f * high;
+
+          sample = ftl_low;
+
+          if (!std::isfinite(ftl_low) || !std::isfinite(flt_band)) {
+            ftl_low = 0.0f;
+            flt_band = 0.0f;
+          }
         }
 
         buffer[i] = 0.15f * env * sample;

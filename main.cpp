@@ -70,6 +70,12 @@ int main() {
   float cutoff_smooth = 100.0f;
   bool filter_on = true;
 
+  // lfo stuff
+  float lfo_phase = 0.5f;
+  float lfo_rate = 1.5f;
+  float lfo_amt = 0.0f;
+  int lfo_dest = 0;
+
   while (!WindowShouldClose()) {
 
     if (IsKeyPressed(KEY_ONE))
@@ -100,6 +106,22 @@ int main() {
     if (IsKeyPressed(KEY_F))
       filter_on = !filter_on;
 
+    if (IsKeyPressed(KEY_L)) {
+      lfo_dest = (lfo_dest + 1) % 3;
+    }
+    if (IsKeyDown(KEY_RIGHT_BRACKET)) {
+      lfo_amt += 0.5f * GetFrameTime();
+    }
+    if (IsKeyDown(KEY_LEFT_BRACKET)) {
+      lfo_amt -= 0.5f * GetFrameTime();
+    }
+    if (lfo_amt < 0.0f) {
+      lfo_amt = 0.0f;
+    }
+    if (lfo_amt > 1.0f) {
+      lfo_amt = 1.0f;
+    }
+
     const float mx = GetMouseX() / 480.0f;
     const float cutoff_target = 40.0f * exp2(mx * 7.8f);
 
@@ -124,6 +146,13 @@ int main() {
     if (IsAudioStreamProcessed(stream)) {
 
       for (int i = 0; i < BUFFER_SIZE; ++i) {
+
+        const float lfo = sinf(lfo_phase);
+        lfo_phase += 2 * PI_F * lfo_rate / SAMPLE_RATE;
+        if (lfo_phase >= 2 * PI_F) {
+          lfo_phase -= 2 * PI_F;
+        }
+
         float target = 0.0f, k = 0.0f;
 
         switch (env_state) {
@@ -164,7 +193,12 @@ int main() {
         }
         env += (target - env) * k;
 
-        const float dt = freq / SAMPLE_RATE;
+        float mod_freq = freq;
+
+        if (lfo_dest == 0)
+          mod_freq = freq * exp2(lfo * lfo_amt * 0.5f / 12.0f);
+
+        const float dt = mod_freq / SAMPLE_RATE;
         const float t = phase / (2 * PI_F);
 
         const float sine = sinf(phase);
@@ -173,10 +207,20 @@ int main() {
         if (blep)
           saw -= poly_blep(t, dt);
 
-        float square = (t < pulse_width) ? 1.0f : -1.0f;
+        float pw = pulse_width;
+
+        if (lfo_dest == 2)
+          pw += lfo * lfo_amt * 0.35f;
+
+        if (pw < 0.05f)
+          pw = 0.05f;
+        if (pw > 0.95f)
+          pw = 0.95f;
+
+        float square = (t < pw) ? 1.0f : -1.0f;
         if (blep) {
           square += poly_blep(t, dt); // rising edge at t=0
-          float t2 = t - pulse_width; // falling edge at t=pulse_width
+          float t2 = t - pw;          // falling edge at t=pulse_width
           if (t2 < 0.0f)
             t2 += 1.0f;
           square -= poly_blep(t2, dt);
@@ -201,6 +245,10 @@ int main() {
         // https://www.earlevel.com/main/2003/03/02/the-digital-state-variable-filter/
         if (filter_on) {
           float cut = cutoff_smooth + env_amount * env;
+
+          if (lfo_dest == 1)
+            cut += lfo * lfo_amt * 2000.0f;
+
           if (cut < 40.0f)
             cut = 40.0f;
           if (cut > 9000.0f)
@@ -221,7 +269,7 @@ int main() {
         }
 
         buffer[i] = 0.15f * env * sample;
-        phase += 2 * PI_F * freq / SAMPLE_RATE;
+        phase += 2 * PI_F * mod_freq / SAMPLE_RATE;
         if (phase >= 2 * PI_F) {
           phase -= 2 * PI_F;
         }
@@ -247,6 +295,13 @@ int main() {
 
     DrawText(TextFormat("OCT: %+d (UP/DOWN)", octave), 20, 70, 20, GRAY);
     DrawText(blep ? "BLEP: ON" : "BLEP: OFF", 20, 95, 20, GRAY);
+    DrawText(TextFormat("LFO->%s amt %.0f%% (L, [ ])",
+                        lfo_dest == 0   ? "PITCH"
+                        : lfo_dest == 1 ? "CUTOFF"
+                                        : "PW",
+                        lfo_amt * 100),
+             20, 120, 20, GRAY);
+
     EndDrawing();
   }
 

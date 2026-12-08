@@ -76,6 +76,11 @@ int main() {
   float lfo_amt = 0.0f;
   int lfo_dest = 0;
 
+  // sub osc + noise stuff
+  float sub_phase = 0.0f;
+  float sub_lvl = 0.0f;
+  float noise_lvl = 0.0f;
+
   while (!WindowShouldClose()) {
 
     if (IsKeyPressed(KEY_ONE))
@@ -122,6 +127,28 @@ int main() {
       lfo_amt = 1.0f;
     }
 
+    if (IsKeyDown(KEY_F1)) {
+      sub_lvl -= 0.5f * GetFrameTime();
+    }
+    if (IsKeyDown(KEY_F2)) {
+      sub_lvl += 0.5f * GetFrameTime();
+    }
+    if (IsKeyDown(KEY_F3)) {
+      noise_lvl -= 0.5f * GetFrameTime();
+    }
+    if (IsKeyDown(KEY_F4)) {
+      noise_lvl += 0.5f * GetFrameTime();
+    }
+    if (sub_lvl < 0.0f)
+      sub_lvl = 0.0f;
+    if (sub_lvl > 1.0f)
+      sub_lvl = 1.0f;
+
+    if (noise_lvl < 0.0f)
+      noise_lvl = 0.0f;
+    if (noise_lvl > 1.0f)
+      noise_lvl = 1.0f;
+
     const float mx = GetMouseX() / 480.0f;
     const float cutoff_target = 40.0f * exp2(mx * 7.8f);
 
@@ -144,9 +171,7 @@ int main() {
     prev_gate = gate;
 
     if (IsAudioStreamProcessed(stream)) {
-
       for (int i = 0; i < BUFFER_SIZE; ++i) {
-
         const float lfo = sinf(lfo_phase);
         lfo_phase += 2 * PI_F * lfo_rate / SAMPLE_RATE;
         if (lfo_phase >= 2 * PI_F) {
@@ -239,6 +264,16 @@ int main() {
           break;
         }
 
+        const float sub = (sub_phase < PI_F) ? 1.0f : -1.0f;
+        sub_phase += 2 * PI_F * (mod_freq * 0.5f) / SAMPLE_RATE;
+        if (sub_phase >= 2 * PI_F) {
+          sub_phase -= 2 * PI_F;
+        }
+        const float noise = 2.0f * (GetRandomValue(0, 10000) / 10000.0f) - 1.0f;
+
+        sample = sample + sub_lvl * sub + noise_lvl * noise;
+        sample *= 0.6f;
+
         cutoff_smooth += (cutoff_target - cutoff_smooth) * 0.002f;
 
         // chamberlin's sf
@@ -301,7 +336,9 @@ int main() {
                                         : "PW",
                         lfo_amt * 100),
              20, 120, 20, GRAY);
-
+    DrawText(TextFormat("SUB %.0f%% (F1/F2)   NOISE %.0f%% (F3/F4)",
+                        sub_lvl * 100, noise_lvl * 100),
+             20, 145, 20, GRAY);
     EndDrawing();
   }
 

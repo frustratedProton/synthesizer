@@ -15,10 +15,37 @@ struct KeyNote {
 };
 
 constexpr KeyNote KEYS[] = {
-    {KEY_Z, 0},  {KEY_S, 1},  {KEY_X, 2},      {KEY_D, 3}, {KEY_C, 4},
-    {KEY_V, 5},  {KEY_G, 6},  {KEY_B, 7},      {KEY_H, 8}, {KEY_N, 9},
-    {KEY_J, 10}, {KEY_M, 11}, {KEY_COMMA, 12},
+    // lower octave
+    {KEY_Z, 0},
+    {KEY_S, 1},
+    {KEY_X, 2},
+    {KEY_D, 3},
+    {KEY_C, 4},
+    {KEY_V, 5},
+    {KEY_G, 6},
+    {KEY_B, 7},
+    {KEY_H, 8},
+    {KEY_N, 9},
+    {KEY_J, 10},
+    {KEY_M, 11},
+    {KEY_COMMA, 12},
+
+    // upper octave
+    {KEY_Q, 12},
+    {KEY_TWO, 13},
+    {KEY_W, 14},
+    {KEY_THREE, 15},
+    {KEY_E, 16},
+    {KEY_R, 17},
+    {KEY_FIVE, 18},
+    {KEY_T, 19},
+    {KEY_SIX, 20},
+    {KEY_Y, 21},
+    {KEY_SEVEN, 22},
+    {KEY_U, 23},
+    {KEY_I, 24},
 };
+
 constexpr int NUM_KEYS = sizeof(KEYS) / sizeof(KEYS[0]);
 
 float poly_blep(float t, float dt) {
@@ -80,6 +107,8 @@ int main() {
   // filter stuff (state + knoobs)
   float ftl_low = 0.0f, flt_band = 0.0f;
   float cutoff_smooth = 100.0f;
+  float cutoff_target = 1000.0f;
+  float q = 1.0f;
   bool filter_on = true;
 
   // lfo stuff
@@ -93,13 +122,24 @@ int main() {
   float sub_lvl = 0.0f;
   float noise_lvl = 0.0f;
 
+  constexpr int CHORUS_LEN = 2048;
+
+  float chorus_buffer[CHORUS_LEN] = {0};
+  int chorus_width = 0;
+  float chorus_phase = 0.0f;
+  bool chorus_on = false;
+
+  float chorus_mix = 0.7f;
+
   while (!WindowShouldClose()) {
-    if (IsKeyPressed(KEY_ONE))
+    if (IsKeyPressed(KEY_F7) || IsKeyPressed(KEY_TAB))
+      wave = (wave + 1) % 3;
+    if (IsKeyPressed(KEY_KP_1))
       wave = 0; // sine
-    if (IsKeyPressed(KEY_TWO))
+    if (IsKeyPressed(KEY_KP_2))
       wave = 1; // saw
-    if (IsKeyPressed(KEY_THREE))
-      wave = 2;
+    if (IsKeyPressed(KEY_KP_3))
+      wave = 2; // square
 
     // pwm stuff
     if (IsKeyDown(KEY_LEFT))
@@ -116,8 +156,34 @@ int main() {
     if (IsKeyPressed(KEY_DOWN) && octave > -2)
       --octave;
 
-    if (IsKeyPressed(KEY_P))
+    if (IsKeyPressed(KEY_F8))
       blep = !blep;
+
+    // cutoff: - down, = up
+    if (IsKeyDown(KEY_MINUS))
+      cutoff_target *= exp2f(-1.5f * GetFrameTime());
+
+    if (IsKeyDown(KEY_EQUAL))
+      cutoff_target *= exp2f(1.5f * GetFrameTime());
+
+    if (cutoff_target < 40.0f)
+      cutoff_target = 40.0f;
+
+    if (cutoff_target > 9000.0f)
+      cutoff_target = 9000.0f;
+
+    // resonance: F9 down, F10 up
+    if (IsKeyDown(KEY_F9))
+      q += 1.0f * GetFrameTime();
+
+    if (IsKeyDown(KEY_F10))
+      q -= 1.0f * GetFrameTime();
+
+    if (q < 0.05f)
+      q = 0.05f;
+
+    if (q > 1.6f)
+      q = 1.6f;
 
     if (IsKeyPressed(KEY_F))
       filter_on = !filter_on;
@@ -160,11 +226,19 @@ int main() {
     if (noise_lvl > 1.0f)
       noise_lvl = 1.0f;
 
-    const float mx = GetMouseX() / 480.0f;
-    const float cutoff_target = 40.0f * exp2(mx * 7.8f);
-
-    const float my = GetMouseY() / 270.0f;
-    const float q = 0.05f + 1.55f * my;
+    if (IsKeyPressed(KEY_SLASH)) {
+      chorus_on = !chorus_on;
+    }
+    if (IsKeyDown(KEY_F5)) {
+      chorus_mix -= 0.5f * GetFrameTime();
+    }
+    if (IsKeyDown(KEY_F6)) {
+      chorus_mix += 0.5f * GetFrameTime();
+    }
+    if (chorus_mix < 0.0f)
+      chorus_mix = 0.0f;
+    if (chorus_mix > 1.0f)
+      chorus_mix = 1.0f;
 
     for (int k = 0; k < NUM_KEYS; ++k) {
       if (IsKeyPressed(KEYS[k].key)) {
@@ -333,7 +407,7 @@ int main() {
 
         const float noise = 2.0f * (GetRandomValue(0, 10000) / 10000.0f) - 1.0f;
 
-        float sample = mix * 0.25f + noise_lvl * noise;
+        float sample = mix * 0.25f + noise_lvl * noise * env_max;
         //    sample *= 0.6f;
 
         cutoff_smooth += (cutoff_target - cutoff_smooth) * 0.002f;
@@ -341,7 +415,7 @@ int main() {
         // chamberlin's sf
         // https://www.earlevel.com/main/2003/03/02/the-digital-state-variable-filter/
         if (filter_on) {
-          float cut = cutoff_smooth + env_amount + env_max;
+          float cut = cutoff_smooth + env_amount * env_max;
 
           if (lfo_dest == 1)
             cut += lfo * lfo_amt * 2000.0f;
@@ -351,7 +425,10 @@ int main() {
           if (cut > 9000.0f)
             cut = 9000.0f;
 
-          const float f = 2.0f * sinf(PI_F * cut / SAMPLE_RATE);
+          float f = 2.0f * sinf(PI_F * cut / SAMPLE_RATE);
+          const float f_max = 0.95f * (sqrtf(q * q + 4.0f) - q);
+          if (f > f_max)
+            f = f_max;
 
           ftl_low += f * flt_band;
           const float high = sample - ftl_low - q * flt_band;
@@ -363,6 +440,36 @@ int main() {
             ftl_low = 0.0f;
             flt_band = 0.0f;
           }
+        }
+
+        if (chorus_on) {
+          const float clfo = sinf(chorus_phase);
+          chorus_phase += 2 * PI_F * 0.8f / SAMPLE_RATE;
+
+          if (chorus_phase >= 2 * PI_F) {
+            chorus_phase -= 2 * PI_F;
+          }
+
+          chorus_buffer[chorus_width] = sample;
+
+          // delay 15ms +/- 6ms
+          const float delay = (0.015f + 0.006f * clfo) * SAMPLE_RATE;
+
+          float rpos = (float)chorus_width - delay;
+
+          if (rpos < 0.0f) {
+            rpos += CHORUS_LEN;
+          }
+
+          const int r0 = (int)rpos;
+          const int r1 = (r0 + 1) % CHORUS_LEN;
+
+          const float fr = rpos - r0;
+          const float wet =
+              chorus_buffer[r0] * (1.0f - fr) + chorus_buffer[r1] * fr;
+
+          sample = sample + chorus_mix * wet;
+          chorus_width = (chorus_width + 1) % CHORUS_LEN;
         }
 
         buffer[i] = 0.15f * sample;
@@ -387,7 +494,7 @@ int main() {
     }
 
     DrawText(TextFormat("OCT: %+d (UP/DOWN)", octave), 20, 70, 20, GRAY);
-    DrawText(blep ? "BLEP: ON" : "BLEP: OFF", 20, 95, 20, GRAY);
+    DrawText(blep ? "BLEP: ON (F8)" : "BLEP: OFF (F8)", 20, 95, 20, GRAY);
     DrawText(TextFormat("LFO->%s amt %.0f%% (L, [ ])",
                         lfo_dest == 0   ? "PITCH"
                         : lfo_dest == 1 ? "CUTOFF"
@@ -397,6 +504,17 @@ int main() {
     DrawText(TextFormat("SUB %.0f%% (F1/F2)   NOISE %.0f%% (F3/F4)",
                         sub_lvl * 100, noise_lvl * 100),
              20, 145, 20, GRAY);
+    DrawText(TextFormat("CHORUS: %s  MIX: %.0f%% (F5/F6)",
+                        chorus_on ? "ON" : "OFF", chorus_mix * 100),
+             20, 170, 20, chorus_on ? GREEN : GRAY);
+    DrawText(TextFormat("CUTOFF: %.0f Hz (- / =)", cutoff_target), 20, 195, 18,
+             RAYWHITE);
+
+    float res_percent = (1.6f - q) / 1.55f * 100.0f;
+
+    DrawText(TextFormat("RESONANCE: %.0f%% (F9/F10)", res_percent), 20, 220, 18,
+             RAYWHITE);
+
     EndDrawing();
   }
 

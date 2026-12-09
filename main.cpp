@@ -35,6 +35,16 @@ float poly_blep(float t, float dt) {
 
 enum EnvState { ENV_IDLE, ENV_ATTACK, ENV_DECAY, ENV_SUSTAIN, ENV_RELEASE };
 
+struct Voice {
+  float phase = 0.0f;
+  float sub_phase = 0.0f;
+  float freq = 261.63f;
+  float env = 0.0f;
+  EnvState env_state = ENV_IDLE;
+  bool prev_gate = false;
+  int key = 0;
+};
+
 int main() {
   InitWindow(480, 270, "SYNTH");
   SetTargetFPS(60);
@@ -48,17 +58,19 @@ int main() {
   float env_amount = 3000.0f;
 
   float buffer[BUFFER_SIZE];
-  float phase = 0.0f;
+  //   float phase = 0.0f;
   int wave = 0;
   float pulse_width = 0.5f;
-  int curr_key = 0;
-  float freq = 261.63f; // C4 note
+  //   int curr_key = 0;
+  //   float freq = 261.63f; // C4 note
   int octave = 0;
   bool blep = true;
 
-  float env = 0.0f;
-  EnvState env_state = ENV_IDLE;
-  bool prev_gate = false;
+  Voice voices[6];
+
+  //   float env = 0.0f;
+  //   EnvState env_state = ENV_IDLE;
+  //   bool prev_gate = false;
 
   float attack_k = 0.005f;
   float decay_k = 0.0005f;
@@ -77,12 +89,11 @@ int main() {
   int lfo_dest = 0;
 
   // sub osc + noise stuff
-  float sub_phase = 0.0f;
+  // float sub_phase = 0.0f;
   float sub_lvl = 0.0f;
   float noise_lvl = 0.0f;
 
   while (!WindowShouldClose()) {
-
     if (IsKeyPressed(KEY_ONE))
       wave = 0; // sine
     if (IsKeyPressed(KEY_TWO))
@@ -157,129 +168,180 @@ int main() {
 
     for (int k = 0; k < NUM_KEYS; ++k) {
       if (IsKeyPressed(KEYS[k].key)) {
-        curr_key = KEYS[k].key;
-        freq = 261.63f * exp2f((KEYS[k].semitone + 12 * octave) / 12.0f);
+        int v = -1;
+        for (int j = 0; j < 6; ++j) {
+          if (voices[j].env_state == ENV_IDLE) {
+            v = j;
+            break;
+          }
+        }
+        if (v < 0) {
+          v = 0;
+          for (int j = 1; j < 6; ++j) {
+            if (voices[j].env < voices[v].env) {
+              v = j;
+            }
+          }
+        }
+
+        voices[v].key = KEYS[k].key;
+        voices[v].freq =
+            261.63f * exp2((KEYS[k].semitone + 12 * octave) / 12.0f);
+        voices[v].env_state = ENV_ATTACK;
+        voices[v].prev_gate = true;
       }
     }
-    const bool gate = (curr_key != 0) && IsKeyDown(curr_key);
 
-    if (gate && !prev_gate)
-      env_state = ENV_ATTACK; // off -> on
-    if (!gate && prev_gate && env_state != ENV_IDLE)
-      env_state = ENV_RELEASE; // on -> off
-
-    prev_gate = gate;
+    // release each voice watchs its own key
+    for (int j = 0; j < 6; ++j) {
+      const bool g = (voices[j].key != 0) && IsKeyDown(voices[j].key);
+      if (!g && voices[j].prev_gate && voices[j].env_state != ENV_IDLE) {
+        voices[j].env_state = ENV_RELEASE;
+      }
+      voices[j].prev_gate = g;
+    }
 
     if (IsAudioStreamProcessed(stream)) {
       for (int i = 0; i < BUFFER_SIZE; ++i) {
-        const float lfo = sinf(lfo_phase);
+        const float lfo = sinf(lfo_phase); // shared lfo
         lfo_phase += 2 * PI_F * lfo_rate / SAMPLE_RATE;
         if (lfo_phase >= 2 * PI_F) {
           lfo_phase -= 2 * PI_F;
         }
 
-        float target = 0.0f, k = 0.0f;
+        float mix = 0.0f;
+        float env_max = 0.0f;
 
-        switch (env_state) {
-        case ENV_ATTACK: {
-          target = 1.2f;
-          k = attack_k;
-          if (env >= 1.0f) {
-            env = 1.0f;
-            env_state = ENV_DECAY;
+        for (int j = 0; j < 6; ++j) {
+          Voice &vc = voices[j];
+
+          if (vc.env_state == ENV_IDLE && vc.env < 0.0001f)
+            continue;
+
+          float target = 0.0f;
+          float k = 0.0f;
+
+          switch (vc.env_state) {
+          case ENV_ATTACK: {
+            target = 1.2f;
+            k = attack_k;
+            if (vc.env >= 1.0f) {
+              vc.env = 1.0f;
+              vc.env_state = ENV_DECAY;
+            }
+            break;
           }
-          break;
-        }
-        case ENV_DECAY: {
-          target = sustain;
-          k = decay_k;
-          if (env <= sustain + 0.001f) {
-            env_state = ENV_SUSTAIN;
+
+          case ENV_DECAY: {
+            target = sustain;
+            k = decay_k;
+            if (vc.env <= sustain + 0.001f) {
+              vc.env_state = ENV_SUSTAIN;
+            }
+            break;
           }
-          break;
-        }
-        case ENV_SUSTAIN: {
-          target = sustain;
-          k = decay_k;
-          break;
-        }
-        case ENV_RELEASE: {
-          target = 0.0f;
-          k = release_k;
-          if (env <= 0.0005f) {
-            env = 0.0f;
-            env_state = ENV_IDLE;
+
+          case ENV_SUSTAIN: {
+            target = sustain;
+            k = decay_k;
+            break;
           }
-          break;
+
+          case ENV_RELEASE: {
+            target = 0.0f;
+            k = release_k;
+            if (vc.env <= 0.0005f) {
+              vc.env = 0.0f;
+              vc.env_state = ENV_IDLE;
+              vc.key = 0;
+            }
+            break;
+          }
+
+          case ENV_IDLE: {
+            break;
+          }
+          }
+
+          vc.env += (target - vc.env) * k;
+
+          if (vc.env > env_max) {
+            env_max = vc.env;
+          }
+
+          float mod_freq = vc.freq;
+
+          if (lfo_dest == 0)
+            mod_freq = vc.freq * exp2(lfo * lfo_amt * 0.5f / 12.0f);
+
+          const float dt = mod_freq / SAMPLE_RATE;
+          const float t = vc.phase / (2 * PI_F);
+
+          // oscillator
+          const float sine = sinf(vc.phase);
+
+          float saw = 2.0f * t - 1.0f;
+          if (blep)
+            saw -= poly_blep(t, dt);
+
+          float pw = pulse_width;
+
+          if (lfo_dest == 2)
+            pw += lfo * lfo_amt * 0.35f;
+
+          if (pw < 0.05f)
+            pw = 0.05f;
+          if (pw > 0.95f)
+            pw = 0.95f;
+
+          float square = (t < pw) ? 1.0f : -1.0f;
+          if (blep) {
+            square += poly_blep(t, dt); // rising edge at t=0
+            float t2 = t - pw;          // falling edge at t=pulse_width
+            if (t2 < 0.0f)
+              t2 += 1.0f;
+            square -= poly_blep(t2, dt);
+          }
+
+          float sample_for_this_voice = 0.0f;
+          switch (wave) {
+          case 0:
+            sample_for_this_voice = sine;
+            break;
+          case 1:
+            sample_for_this_voice = saw;
+            break;
+          case 2:
+            sample_for_this_voice = square;
+            break;
+          }
+
+          // sub
+          const float sub = (vc.sub_phase < PI_F) ? 1.0f : -1.0f;
+          vc.sub_phase += 2 * PI_F * (mod_freq * 0.5f) / SAMPLE_RATE;
+          if (vc.sub_phase >= 2 * PI_F) {
+            vc.sub_phase -= 2 * PI_F;
+          }
+
+          mix += (sample_for_this_voice + sub_lvl * sub) * vc.env;
+          vc.phase += 2 * PI_F * mod_freq / SAMPLE_RATE;
+
+          if (vc.phase >= 2 * PI_F) {
+            vc.phase -= 2 * PI_F;
+          }
         }
-        case ENV_IDLE: {
-          break;
-        }
-        }
-        env += (target - env) * k;
 
-        float mod_freq = freq;
-
-        if (lfo_dest == 0)
-          mod_freq = freq * exp2(lfo * lfo_amt * 0.5f / 12.0f);
-
-        const float dt = mod_freq / SAMPLE_RATE;
-        const float t = phase / (2 * PI_F);
-
-        const float sine = sinf(phase);
-
-        float saw = 2.0f * t - 1.0f;
-        if (blep)
-          saw -= poly_blep(t, dt);
-
-        float pw = pulse_width;
-
-        if (lfo_dest == 2)
-          pw += lfo * lfo_amt * 0.35f;
-
-        if (pw < 0.05f)
-          pw = 0.05f;
-        if (pw > 0.95f)
-          pw = 0.95f;
-
-        float square = (t < pw) ? 1.0f : -1.0f;
-        if (blep) {
-          square += poly_blep(t, dt); // rising edge at t=0
-          float t2 = t - pw;          // falling edge at t=pulse_width
-          if (t2 < 0.0f)
-            t2 += 1.0f;
-          square -= poly_blep(t2, dt);
-        }
-
-        float sample = 0.0f;
-        switch (wave) {
-        case 0:
-          sample = sine;
-          break;
-        case 1:
-          sample = saw;
-          break;
-        case 2:
-          sample = square;
-          break;
-        }
-
-        const float sub = (sub_phase < PI_F) ? 1.0f : -1.0f;
-        sub_phase += 2 * PI_F * (mod_freq * 0.5f) / SAMPLE_RATE;
-        if (sub_phase >= 2 * PI_F) {
-          sub_phase -= 2 * PI_F;
-        }
         const float noise = 2.0f * (GetRandomValue(0, 10000) / 10000.0f) - 1.0f;
 
-        sample = sample + sub_lvl * sub + noise_lvl * noise;
-        sample *= 0.6f;
+        float sample = mix * 0.25f + noise_lvl * noise;
+        //    sample *= 0.6f;
 
         cutoff_smooth += (cutoff_target - cutoff_smooth) * 0.002f;
 
         // chamberlin's sf
         // https://www.earlevel.com/main/2003/03/02/the-digital-state-variable-filter/
         if (filter_on) {
-          float cut = cutoff_smooth + env_amount * env;
+          float cut = cutoff_smooth + env_amount + env_max;
 
           if (lfo_dest == 1)
             cut += lfo * lfo_amt * 2000.0f;
@@ -303,11 +365,7 @@ int main() {
           }
         }
 
-        buffer[i] = 0.15f * env * sample;
-        phase += 2 * PI_F * mod_freq / SAMPLE_RATE;
-        if (phase >= 2 * PI_F) {
-          phase -= 2 * PI_F;
-        }
+        buffer[i] = 0.15f * sample;
       }
       UpdateAudioStream(stream, buffer, BUFFER_SIZE);
     }

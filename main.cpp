@@ -44,12 +44,16 @@ constexpr KeyNote KEYS[] = {
 
 constexpr int NUM_KEYS = sizeof(KEYS) / sizeof(KEYS[0]);
 
+// Global synth shared between the main thread and audio callback
+static syn::Synth synth;
+
+// Audio callback (runs on the audio thread)
+static void audio_callback(void *buffer, unsigned int frames) {
+  synth.process((float *)buffer, (int)frames);
+}
+
 int main() {
-  syn::Synth synth;
-
   int octave = 0;
-
-  float buffer[BUFFER_SIZE];
 
   int held_note[NUM_KEYS];
 
@@ -64,6 +68,10 @@ int main() {
   SetAudioStreamBufferSizeDefault(BUFFER_SIZE);
 
   AudioStream stream = LoadAudioStream(syn::SAMPLE_RATE, SAMPLE_SIZE, CHANNELS);
+
+  // Register audio callback
+  SetAudioStreamCallback(stream, audio_callback);
+
   PlayAudioStream(stream);
 
   while (!WindowShouldClose()) {
@@ -98,10 +106,14 @@ int main() {
 
     // cutoff: - down, = up
     if (IsKeyDown(KEY_MINUS))
-      synth.params.cutoff *= exp2f(-1.5f * dt);
+      synth.params.cutoff =
+          synth.params.cutoff.load(std::memory_order_relaxed) *
+          exp2f(-1.5f * dt);
 
     if (IsKeyDown(KEY_EQUAL))
-      synth.params.cutoff *= exp2f(1.5f * dt);
+      synth.params.cutoff =
+          synth.params.cutoff.load(std::memory_order_relaxed) *
+          exp2f(1.5f * dt);
 
     if (synth.params.cutoff < 40.0f)
       synth.params.cutoff = 40.0f;
@@ -182,88 +194,90 @@ int main() {
       synth.params.chorus_mix = 1.0f;
 
     for (int k = 0; k < NUM_KEYS; ++k) {
+      const bool down = IsKeyDown(KEYS[k].key);
 
-      // Key pressed
-      if (IsKeyPressed(KEYS[k].key)) {
-
+      if (down && held_note[k] < 0) { // my own rising edge
         const int note = 60 + KEYS[k].semitone + 12 * octave;
-
         held_note[k] = note;
-
         synth.note_on(note);
       }
 
-      // Key released
-      if (IsKeyReleased(KEYS[k].key)) {
-
-        if (held_note[k] >= 0) {
-
-          synth.note_off(held_note[k]);
-
-          held_note[k] = -1;
-        }
+      if (!down && held_note[k] >= 0) { // my own falling edge
+        synth.note_off(held_note[k]);
+        held_note[k] = -1;
       }
     }
 
-    if (IsAudioStreamProcessed(stream)) {
-      synth.process(buffer, BUFFER_SIZE);
-      UpdateAudioStream(stream, buffer, BUFFER_SIZE);
-    }
+    // Waveform/HUD snapshots
+    const int wave = synth.params.wave.load(std::memory_order_relaxed);
+    const bool blep = synth.params.blep.load(std::memory_order_relaxed);
+
+    const float pw = synth.params.pulse_width.load(std::memory_order_relaxed);
+    const float lfo_amt = synth.params.lfo_amt.load(std::memory_order_relaxed);
+    const int lfo_dest = synth.params.lfo_dest.load(std::memory_order_relaxed);
+
+    const float sub_lvl = synth.params.sub_lvl.load(std::memory_order_relaxed);
+    const float noise_lvl =
+        synth.params.noise_lvl.load(std::memory_order_relaxed);
+
+    const bool chorus_on =
+        synth.params.chorus_on.load(std::memory_order_relaxed);
+    const float chorus_mix =
+        synth.params.chorus_mix.load(std::memory_order_relaxed);
+
+    const float cutoff = synth.params.cutoff.load(std::memory_order_relaxed);
+    const float q = synth.params.q.load(std::memory_order_relaxed);
 
     BeginDrawing();
     ClearBackground(BLACK);
 
     // Waveform
-    if (synth.params.wave == 0) {
+    if (wave == 0) {
       DrawText("1: Sine", 20, 20, 20, RAYWHITE);
     }
 
-    if (synth.params.wave == 1) {
+    if (wave == 1) {
       DrawText("2: Saw", 20, 20, 20, RAYWHITE);
     }
 
-    if (synth.params.wave == 2) {
+    if (wave == 2) {
 
       DrawText("3: Square", 20, 20, 20, RAYWHITE);
 
-      DrawText(
-          TextFormat("PW: %.0f%% (LEFT/RIGHT)", synth.params.pulse_width * 100),
-          20, 45, 20, RAYWHITE);
+      DrawText(TextFormat("PW: %.0f%% (LEFT/RIGHT)", pw * 100), 20, 45, 20,
+               RAYWHITE);
     }
 
     // Octave
     DrawText(TextFormat("OCT: %+d (UP/DOWN)", octave), 20, 70, 20, GRAY);
 
     // BLEP
-    DrawText(synth.params.blep ? "BLEP: ON (F8)" : "BLEP: OFF (F8)", 20, 95, 20,
-             GRAY);
+    DrawText(blep ? "BLEP: ON (F8)" : "BLEP: OFF (F8)", 20, 95, 20, GRAY);
 
     // LFO
     DrawText(TextFormat("LFO->%s amt %.0f%% (L, [ ])",
-                        synth.params.lfo_dest == 0   ? "PITCH"
-                        : synth.params.lfo_dest == 1 ? "CUTOFF"
-                                                     : "PW",
-                        synth.params.lfo_amt * 100),
+                        lfo_dest == 0   ? "PITCH"
+                        : lfo_dest == 1 ? "CUTOFF"
+                                        : "PW",
+                        lfo_amt * 100),
              20, 120, 20, GRAY);
 
     // Sub + noise
     DrawText(TextFormat("SUB %.0f%% (F1/F2)   NOISE %.0f%% (F3/F4)",
-                        synth.params.sub_lvl * 100,
-                        synth.params.noise_lvl * 100),
+                        sub_lvl * 100, noise_lvl * 100),
              20, 145, 20, GRAY);
 
     // Chorus
     DrawText(TextFormat("CHORUS: %s  MIX: %.0f%% (F5/F6)",
-                        synth.params.chorus_on ? "ON" : "OFF",
-                        synth.params.chorus_mix * 100),
-             20, 170, 20, synth.params.chorus_on ? GREEN : GRAY);
+                        chorus_on ? "ON" : "OFF", chorus_mix * 100),
+             20, 170, 20, chorus_on ? GREEN : GRAY);
 
     // Cutoff
-    DrawText(TextFormat("CUTOFF: %.0f Hz (- / =)", synth.params.cutoff), 20,
-             195, 18, RAYWHITE);
+    DrawText(TextFormat("CUTOFF: %.0f Hz (- / =)", cutoff), 20, 195, 18,
+             RAYWHITE);
 
     // Resonance
-    const float res_percent = (1.6f - synth.params.q) / 1.55f * 100.0f;
+    const float res_percent = (1.6f - q) / 1.55f * 100.0f;
 
     DrawText(TextFormat("RESONANCE: %.0f%% (F9/F10)", res_percent), 20, 220, 18,
              RAYWHITE);

@@ -1,6 +1,21 @@
 #include "core/synth.hpp"
 #include "raylib.h"
 
+// physical key truth (Windows): bypasses the lossy message pipeline
+#ifdef _WIN32
+extern "C" __declspec(dllimport) short __stdcall GetAsyncKeyState(int vKey);
+
+static bool key_physically_down(int rl_key) {
+  // raylib keycodes for letters/digits ARE the Windows VK codes (ASCII).
+  // comma is the one exception in our table
+  const int vk = (rl_key == KEY_COMMA) ? 0xBC /*VK_OEM_COMMA*/ : rl_key;
+  return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
+#else
+// non-Windows fallback
+static bool key_physically_down(int rl_key) { return IsKeyDown(rl_key); }
+#endif
+
 constexpr int SAMPLE_SIZE = 32;
 constexpr int CHANNELS = 1; // mono audio
 constexpr int BUFFER_SIZE = 1024;
@@ -44,10 +59,8 @@ constexpr KeyNote KEYS[] = {
 
 constexpr int NUM_KEYS = sizeof(KEYS) / sizeof(KEYS[0]);
 
-// Global synth shared between the main thread and audio callback
 static syn::Synth synth;
 
-// Audio callback (runs on the audio thread)
 static void audio_callback(void *buffer, unsigned int frames) {
   synth.process((float *)buffer, (int)frames);
 }
@@ -61,7 +74,7 @@ int main() {
     held_note[k] = -1;
   }
 
-  InitWindow(480, 270, "SYNTH");
+  InitWindow(534, 300, "SYNTH");
   SetTargetFPS(60);
 
   InitAudioDevice();
@@ -69,7 +82,6 @@ int main() {
 
   AudioStream stream = LoadAudioStream(syn::SAMPLE_RATE, SAMPLE_SIZE, CHANNELS);
 
-  // Register audio callback
   SetAudioStreamCallback(stream, audio_callback);
 
   PlayAudioStream(stream);
@@ -193,8 +205,41 @@ int main() {
     if (synth.params.chorus_mix > 1.0f)
       synth.params.chorus_mix = 1.0f;
 
+    // delay stuff
+    if (IsKeyPressed(KEY_PERIOD))
+      synth.params.delay_on = !synth.params.delay_on;
+
+    // F11 / F12: delay time
+    if (IsKeyDown(KEY_KP_4))
+      synth.params.delay_time -= 0.5f * dt;
+
+    if (IsKeyDown(KEY_KP_5))
+      synth.params.delay_time += 0.5f * dt;
+
+    // Clamp delay time
+    if (synth.params.delay_time < 0.05f)
+      synth.params.delay_time = 0.05f;
+
+    if (synth.params.delay_time > 1.9f)
+      synth.params.delay_time = 1.9f;
+
+    // ; / ': feedback
+    if (IsKeyDown(KEY_SEMICOLON))
+      synth.params.delay_feedback -= 0.5f * dt;
+
+    if (IsKeyDown(KEY_APOSTROPHE))
+      synth.params.delay_feedback += 0.5f * dt;
+
+    if (synth.params.delay_feedback < 0.0f)
+      synth.params.delay_feedback = 0.0f;
+
+    if (synth.params.delay_feedback > 0.95f)
+      synth.params.delay_feedback = 0.95f;
+
+    const bool focused = IsWindowFocused();
+
     for (int k = 0; k < NUM_KEYS; ++k) {
-      const bool down = IsKeyDown(KEYS[k].key);
+      const bool down = focused && key_physically_down(KEYS[k].key);
 
       if (down && held_note[k] < 0) { // my own rising edge
         const int note = 60 + KEYS[k].semitone + 12 * octave;
@@ -227,6 +272,12 @@ int main() {
 
     const float cutoff = synth.params.cutoff.load(std::memory_order_relaxed);
     const float q = synth.params.q.load(std::memory_order_relaxed);
+
+    const bool delay_on = synth.params.delay_on.load(std::memory_order_relaxed);
+    const float delay_time =
+        synth.params.delay_time.load(std::memory_order_relaxed);
+    const float delay_feedback =
+        synth.params.delay_feedback.load(std::memory_order_relaxed);
 
     BeginDrawing();
     ClearBackground(BLACK);
@@ -281,6 +332,11 @@ int main() {
 
     DrawText(TextFormat("RESONANCE: %.0f%% (F9/F10)", res_percent), 20, 220, 18,
              RAYWHITE);
+
+    DrawText(TextFormat("DELAY: %s  %.0fms  FB %.0f%% (. KP4/KP5 ;/')",
+                        delay_on ? "ON" : "OFF", delay_time * 1000.0f,
+                        delay_feedback * 100.0f),
+             20, 245, 18, delay_on ? GREEN : GRAY);
 
     EndDrawing();
   }

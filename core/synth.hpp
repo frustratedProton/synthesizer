@@ -9,6 +9,7 @@ namespace syn {
 constexpr int SAMPLE_RATE = 44100;
 constexpr float PI_F = 3.14159265f;
 constexpr int CHORUS_LEN = 2048;
+constexpr int DELAY_LEN = SAMPLE_RATE * 2;
 
 inline float poly_blep(float t, float dt) {
   if (t < dt) {
@@ -63,6 +64,12 @@ struct Params {
   // chorus stuff
   std::atomic<bool> chorus_on{false};
   std::atomic<float> chorus_mix{0.7f};
+
+  // delay stuff
+  std::atomic<bool> delay_on{false};
+  std::atomic<float> delay_time{0.35f};
+  std::atomic<float> delay_feedback{0.45f};
+  std::atomic<float> delay_mix{0.5f};
 
   std::atomic<float> master{0.6f};
 };
@@ -344,6 +351,26 @@ public:
         chorus_width = (chorus_width + 1) % CHORUS_LEN;
       }
 
+      if (params.delay_on.load(std::memory_order_relaxed)) {
+        const float delay_time =
+            params.delay_time.load(std::memory_order_relaxed);
+        const float delay_feedback =
+            params.delay_feedback.load(std::memory_order_relaxed);
+        const float delay_mix =
+            params.delay_mix.load(std::memory_order_relaxed);
+
+        const int dlen = (int)(delay_time * SAMPLE_RATE); // integer delay: no
+        int rpos = delay_write - dlen;                    // lerp needed — the
+        if (rpos < 0)
+          rpos += DELAY_LEN; // read head doesn't move
+
+        const float echo = delay_buffer[rpos];
+        delay_buffer[delay_write] = sample + delay_feedback * echo; // THE LOOP
+        delay_write = (delay_write + 1) % DELAY_LEN;
+
+        sample += delay_mix * echo;
+      }
+
       out[i] = master * sample;
     }
   }
@@ -362,6 +389,9 @@ private:
   float chorus_buffer[CHORUS_LEN] = {};
   int chorus_width = 0;
   float chorus_phase = 0.0f;
+
+  float delay_buffer[DELAY_LEN] = {};
+  int delay_write = 0;
 
   uint32_t rng = 0x12345678;
   float noise_sample() {

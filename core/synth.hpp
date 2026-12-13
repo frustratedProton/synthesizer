@@ -71,6 +71,10 @@ struct Params {
   std::atomic<float> delay_feedback{0.45f};
   std::atomic<float> delay_mix{0.5f};
 
+  // metronome stuff
+  std::atomic<bool> metro_on{false};
+  std::atomic<float> bpm{120.0f};
+
   std::atomic<float> master{0.6f};
 };
 
@@ -152,6 +156,8 @@ public:
     const bool chorus_on = params.chorus_on.load(std::memory_order_relaxed);
     const float chorus_mix = params.chorus_mix.load(std::memory_order_relaxed);
 
+    const bool metro_on = params.metro_on.load(std::memory_order_relaxed);
+    const float bpm = params.bpm.load(std::memory_order_relaxed);
     const float master = params.master.load(std::memory_order_relaxed);
 
     for (int i = 0; i < frames; ++i) {
@@ -359,16 +365,44 @@ public:
         const float delay_mix =
             params.delay_mix.load(std::memory_order_relaxed);
 
-        const int dlen = (int)(delay_time * SAMPLE_RATE); // integer delay: no
-        int rpos = delay_write - dlen;                    // lerp needed — the
+        const int dlen = (int)(delay_time * SAMPLE_RATE);
+        int rpos = delay_write - dlen;
         if (rpos < 0)
           rpos += DELAY_LEN; // read head doesn't move
 
         const float echo = delay_buffer[rpos];
-        delay_buffer[delay_write] = sample + delay_feedback * echo; // THE LOOP
+        delay_buffer[delay_write] = sample + delay_feedback * echo;
         delay_write = (delay_write + 1) % DELAY_LEN;
 
         sample += delay_mix * echo;
+      }
+
+      if (metro_on) {
+        if (metro_count >= metro_next) {
+
+          click_env = 1.0f;
+          click_phase = 0.0f;
+
+          // Accent first beat of every bar
+          click_freq = (beat == 0) ? 1760.0f : 880.0f;
+
+          beat = (beat + 1) % 4;
+
+          metro_next += SAMPLE_RATE * 60.0f / bpm;
+        }
+
+        metro_count += 1.0f;
+
+        if (click_env > 0.0005f) {
+          sample += 0.4f * click_env * sinf(click_phase);
+
+          click_phase += 2.0f * PI_F * click_freq / SAMPLE_RATE;
+
+          if (click_phase >= 2.0f * PI_F)
+            click_phase -= 2.0f * PI_F;
+
+          click_env *= 0.9990f;
+        }
       }
 
       out[i] = master * sample;
@@ -392,6 +426,11 @@ private:
 
   float delay_buffer[DELAY_LEN] = {};
   int delay_write = 0;
+
+  float metro_next = 0.0f;
+  float metro_count = 0.0f;
+  float click_phase = 0.0f, click_env = 0.0f, click_freq = 880.0f;
+  int beat = 0;
 
   uint32_t rng = 0x12345678;
   float noise_sample() {

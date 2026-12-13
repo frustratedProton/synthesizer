@@ -59,8 +59,10 @@ constexpr KeyNote KEYS[] = {
 
 constexpr int NUM_KEYS = sizeof(KEYS) / sizeof(KEYS[0]);
 
+// Global synth shared between the main thread and audio callback
 static syn::Synth synth;
 
+// Audio callback (runs on the audio thread)
 static void audio_callback(void *buffer, unsigned int frames) {
   synth.process((float *)buffer, (int)frames);
 }
@@ -82,6 +84,7 @@ int main() {
 
   AudioStream stream = LoadAudioStream(syn::SAMPLE_RATE, SAMPLE_SIZE, CHANNELS);
 
+  // Register audio callback
   SetAudioStreamCallback(stream, audio_callback);
 
   PlayAudioStream(stream);
@@ -236,6 +239,24 @@ int main() {
     if (synth.params.delay_feedback > 0.95f)
       synth.params.delay_feedback = 0.95f;
 
+    // metronome stuff
+    if (IsKeyPressed(KEY_K))
+      synth.params.metro_on = !synth.params.metro_on;
+
+    // bpm up down
+    if (IsKeyDown(KEY_O))
+      synth.params.bpm -= 30.0f * dt;
+
+    if (IsKeyDown(KEY_P))
+      synth.params.bpm += 30.0f * dt;
+
+    // Clamp BPM: 40–240
+    if (synth.params.bpm < 40.0f)
+      synth.params.bpm = 40.0f;
+
+    if (synth.params.bpm > 240.0f)
+      synth.params.bpm = 240.0f;
+
     const bool focused = IsWindowFocused();
 
     for (int k = 0; k < NUM_KEYS; ++k) {
@@ -278,6 +299,9 @@ int main() {
         synth.params.delay_time.load(std::memory_order_relaxed);
     const float delay_feedback =
         synth.params.delay_feedback.load(std::memory_order_relaxed);
+
+    const float bpm = synth.params.bpm.load(std::memory_order_relaxed);
+    const bool metro_on = synth.params.metro_on.load(std::memory_order_relaxed);
 
     BeginDrawing();
     ClearBackground(BLACK);
@@ -337,6 +361,10 @@ int main() {
                         delay_on ? "ON" : "OFF", delay_time * 1000.0f,
                         delay_feedback * 100.0f),
              20, 245, 18, delay_on ? GREEN : GRAY);
+
+    DrawText(TextFormat("METRO: %s  %d BPM (K, O/P)", metro_on ? "ON" : "OFF",
+                        (int)(bpm + 0.5f)),
+             20, 270, 18, metro_on ? GREEN : GRAY);
 
     EndDrawing();
   }

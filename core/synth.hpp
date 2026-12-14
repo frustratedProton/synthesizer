@@ -10,6 +10,10 @@ constexpr int SAMPLE_RATE = 44100;
 constexpr float PI_F = 3.14159265f;
 constexpr int CHORUS_LEN = 2048;
 constexpr int DELAY_LEN = SAMPLE_RATE * 2;
+constexpr int LOOP_MAX = SAMPLE_RATE * 30;
+
+enum LoopCmd { LOOP_TOGGLE, LOOP_CLEAR };
+enum LoopState { LOOP_EMPTY, LOOP_REC, LOOP_PLAY };
 
 inline float poly_blep(float t, float dt) {
   if (t < dt) {
@@ -83,9 +87,9 @@ struct NoteEvent {
   int note;
 };
 
-class NoteQueue {
+template <typename T, uint32_t SIZE = 64> class SpscQueue {
 public:
-  bool push(NoteEvent e) {
+  bool push(const T &e) {
     const uint32_t w = m_write.load(std::memory_order_relaxed);
     const uint32_t next = (w + 1) % SIZE;
     if (next == m_read.load(std::memory_order_acquire))
@@ -95,7 +99,7 @@ public:
     return true;
   }
 
-  bool pop(NoteEvent &e) {
+  bool pop(T &e) {
     const uint32_t r = m_read.load(std::memory_order_relaxed);
     if (r == m_write.load(std::memory_order_acquire))
       return false;
@@ -105,8 +109,7 @@ public:
   }
 
 private:
-  static constexpr uint32_t SIZE = 64;
-  NoteEvent m_buf[SIZE];
+  T m_buf[SIZE];
   std::atomic<uint32_t> m_write{0};
   std::atomic<uint32_t> m_read{0};
 };
@@ -115,12 +118,18 @@ class Synth {
 public:
   Params params;
 
-  void note_on(int note) { queue_.push({true, note}); }
+  std::atomic<int> loop_state_hud{LOOP_EMPTY}; // audio thread writes, UI reads
+  std::atomic<float> loop_lvl{1.0f};           // add to Params if you prefer
 
+  void loop_toggle() { cmds_.push(LOOP_TOGGLE); }
+  void loop_clear() { cmds_.push(LOOP_CLEAR); }
+
+  void note_on(int note) { queue_.push({true, note}); }
   void note_off(int note) { queue_.push({false, note}); }
 
   void process(float *out, int frames) {
     NoteEvent e;
+    LoopCmd c;
 
     while (queue_.pop(e)) {
       if (e.on)
@@ -129,7 +138,32 @@ public:
         handle_note_off(e.note);
     }
 
-    // Take one snapshot of every parameter per audio block
+    while (cmds_.pop(c)) {
+      if (c == LOOP_CLEAR) {
+        lstate = LOOP_EMPTY;
+        loop_len = 0;
+        loop_pos = 0;
+      } else
+        switch (lstate) {
+        case LOOP_EMPTY: {
+          lstate = LOOP_REC;
+          loop_pos = 0;
+          break;
+        }
+        case LOOP_REC: {
+          loop_len = loop_pos;
+          loop_pos = 0;
+          lstate = (loop_len > 0) ? LOOP_PLAY : LOOP_EMPTY;
+          break;
+        }
+        case LOOP_PLAY: {
+          break;
+        }
+        }
+    }
+
+    loop_state_hud.store(lstate, std::memory_order_relaxed);
+
     const int wave = params.wave.load(std::memory_order_relaxed);
     const bool blep = params.blep.load(std::memory_order_relaxed);
 
@@ -377,8 +411,27 @@ public:
         sample += delay_mix * echo;
       }
 
+      if (lstate == LOOP_REC) {
+        loop_buffer[loop_pos++] = sample;
+
+        if (loop_pos >= LOOP_MAX) {
+          loop_len = LOOP_MAX;
+          loop_pos = 0;
+          lstate = LOOP_PLAY;
+        }
+
+      } else if (lstate == LOOP_PLAY && loop_len > 0) {
+        sample +=
+            loop_lvl.load(std::memory_order_relaxed) * loop_buffer[loop_pos];
+
+        loop_pos = (loop_pos + 1) % loop_len;
+      }
+
       if (metro_on) {
-        if (metro_count >= metro_next) {
+        metro_phase -= 1.0f;
+
+        if (metro_phase <= 0.0f) {
+          metro_phase += SAMPLE_RATE * 60.0f / bpm;
 
           click_env = 1.0f;
           click_phase = 0.0f;
@@ -387,11 +440,7 @@ public:
           click_freq = (beat == 0) ? 1760.0f : 880.0f;
 
           beat = (beat + 1) % 4;
-
-          metro_next += SAMPLE_RATE * 60.0f / bpm;
         }
-
-        metro_count += 1.0f;
 
         if (click_env > 0.0005f) {
           sample += 0.4f * click_env * sinf(click_phase);
@@ -404,15 +453,21 @@ public:
           click_env *= 0.9990f;
         }
       }
-
       out[i] = master * sample;
     }
+
+    loop_state_hud.store(lstate, std::memory_order_relaxed);
   }
 
 private:
   Voice voices[6];
 
-  NoteQueue queue_;
+  SpscQueue<NoteEvent> queue_;
+
+  float loop_buffer[LOOP_MAX] = {};
+  int loop_len = 0, loop_pos = 0;
+  LoopState lstate = LOOP_EMPTY;
+  SpscQueue<LoopCmd> cmds_;
 
   float cutoff_smooth = 100.0f;
   float ftl_low = 0.0f;
@@ -427,8 +482,7 @@ private:
   float delay_buffer[DELAY_LEN] = {};
   int delay_write = 0;
 
-  float metro_next = 0.0f;
-  float metro_count = 0.0f;
+  float metro_phase = 0.0f;
   float click_phase = 0.0f, click_env = 0.0f, click_freq = 880.0f;
   int beat = 0;
 

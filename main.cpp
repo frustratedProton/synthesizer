@@ -1,5 +1,6 @@
 #include "core/synth.hpp"
 #include "raylib.h"
+#include <atomic>
 
 // physical key truth (Windows): bypasses the lossy message pipeline
 #ifdef _WIN32
@@ -76,7 +77,7 @@ int main() {
     held_note[k] = -1;
   }
 
-  InitWindow(534, 300, "SYNTH");
+  InitWindow(618, 350, "SYNTH");
   SetTargetFPS(60);
 
   InitAudioDevice();
@@ -257,6 +258,12 @@ int main() {
     if (synth.params.bpm > 240.0f)
       synth.params.bpm = 240.0f;
 
+    if (IsKeyPressed(KEY_SPACE))
+      synth.loop_toggle();
+
+    if (IsKeyPressed(KEY_A))
+      synth.loop_clear();
+
     const bool focused = IsWindowFocused();
 
     for (int k = 0; k < NUM_KEYS; ++k) {
@@ -302,6 +309,7 @@ int main() {
 
     const float bpm = synth.params.bpm.load(std::memory_order_relaxed);
     const bool metro_on = synth.params.metro_on.load(std::memory_order_relaxed);
+    const int ls = synth.loop_state_hud.load(std::memory_order_relaxed);
 
     BeginDrawing();
     ClearBackground(BLACK);
@@ -365,6 +373,14 @@ int main() {
     DrawText(TextFormat("METRO: %s  %d BPM (K, O/P)", metro_on ? "ON" : "OFF",
                         (int)(bpm + 0.5f)),
              20, 270, 18, metro_on ? GREEN : GRAY);
+
+    DrawText(ls == 1   ? "LOOP: REC [SPACE]=set  (A)=clear"
+             : ls == 2 ? "LOOP: PLAYING"
+                       : "LOOP: empty [SPACE]=rec",
+             20, 315, 18,
+             ls == 1   ? RED
+             : ls == 2 ? GREEN
+                       : GRAY);
 
     EndDrawing();
   }

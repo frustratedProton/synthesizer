@@ -1,6 +1,6 @@
-
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -11,9 +11,13 @@ constexpr float PI_F = 3.14159265f;
 constexpr int CHORUS_LEN = 2048;
 constexpr int DELAY_LEN = SAMPLE_RATE * 2;
 constexpr int LOOP_MAX = SAMPLE_RATE * 30;
+constexpr int NUM_TRACKS = 4;
 
-enum LoopCmd { LOOP_TOGGLE, LOOP_CLEAR };
-enum LoopState { LOOP_EMPTY, LOOP_REC, LOOP_PLAY };
+struct LoopCmd {
+  bool clear;
+  int track;
+};
+enum LoopState { LOOP_EMPTY, LOOP_REC, LOOP_PLAY, LOOP_DUB };
 
 inline float poly_blep(float t, float dt) {
   if (t < dt) {
@@ -120,9 +124,18 @@ public:
 
   std::atomic<int> loop_state_hud{LOOP_EMPTY}; // audio thread writes, UI reads
   std::atomic<float> loop_lvl{1.0f};           // add to Params if you prefer
+  std::atomic<int> loop_pending_hud{-1};
+  std::atomic<bool> track_mute[NUM_TRACKS]{};
+  std::atomic<int> track_hud[NUM_TRACKS]{};
 
-  void loop_toggle() { cmds_.push(LOOP_TOGGLE); }
-  void loop_clear() { cmds_.push(LOOP_CLEAR); }
+  void loop_toggle(int t) {
+    if (t >= 0 && t < NUM_TRACKS)
+      cmds_.push({false, t});
+  }
+  void loop_clear(int t) {
+    if (t >= 0 && t < NUM_TRACKS)
+      cmds_.push({true, t});
+  }
 
   void note_on(int note) { queue_.push({true, note}); }
   void note_off(int note) { queue_.push({false, note}); }
@@ -139,30 +152,88 @@ public:
     }
 
     while (cmds_.pop(c)) {
-      if (c == LOOP_CLEAR) {
-        lstate = LOOP_EMPTY;
-        loop_len = 0;
-        loop_pos = 0;
-      } else
-        switch (lstate) {
-        case LOOP_EMPTY: {
-          lstate = LOOP_REC;
-          loop_pos = 0;
-          break;
+
+      if (c.clear) {
+        track_virgin[c.track] = true;
+        pending = -1;
+
+        if ((lstate == LOOP_REC || lstate == LOOP_DUB) &&
+            c.track == rec_track) {
+          lstate = (lstate == LOOP_REC) ? LOOP_EMPTY : LOOP_PLAY;
         }
+
+        bool all = true;
+        for (int t = 0; t < NUM_TRACKS; ++t)
+          all = all && track_virgin[t];
+
+        if (all) {
+          lstate = LOOP_EMPTY;
+          loop_len = 0;
+          loop_pos = 0;
+        }
+
+      } else {
+
+        switch (lstate) {
+
+        case LOOP_EMPTY:
+          rec_track = c.track;
+
+          if (params.metro_on.load(std::memory_order_relaxed)) {
+            pending = LOOP_REC;
+          } else {
+            lstate = LOOP_REC;
+            loop_pos = 0;
+          }
+          break;
+
         case LOOP_REC: {
           loop_len = loop_pos;
           loop_pos = 0;
+
+          const float bpm_now = params.bpm.load(std::memory_order_relaxed);
+
+          if (params.metro_on.load(std::memory_order_relaxed) && loop_len > 0) {
+
+            const float spb = SAMPLE_RATE * 60.0f / bpm_now;
+            const float beats = std::max(1.0f, roundf(loop_len / spb));
+
+            const int snapped = std::min(LOOP_MAX, (int)(beats * spb + 0.5f));
+
+            // Silence the newly extended portion of the loop.
+            for (int z = loop_len; z < snapped; ++z)
+              track_buf[rec_track][z] = 0.0f;
+
+            loop_len = snapped;
+          }
+
+          track_virgin[rec_track] = false;
           lstate = (loop_len > 0) ? LOOP_PLAY : LOOP_EMPTY;
           break;
         }
-        case LOOP_PLAY: {
+
+        case LOOP_PLAY:
+          if (pending == LOOP_DUB && c.track == rec_track) {
+            pending = -1;
+          } else {
+            rec_track = c.track;
+            pending = LOOP_DUB;
+          }
+          break;
+
+        case LOOP_DUB:
+          pending = (pending == LOOP_PLAY) ? -1 : LOOP_PLAY;
           break;
         }
-        }
+      }
     }
 
-    loop_state_hud.store(lstate, std::memory_order_relaxed);
+    if (pending == LOOP_REC &&
+        !params.metro_on.load(std::memory_order_relaxed)) {
+      lstate = LOOP_REC;
+      loop_pos = 0;
+      pending = -1;
+    }
 
     const int wave = params.wave.load(std::memory_order_relaxed);
     const bool blep = params.blep.load(std::memory_order_relaxed);
@@ -189,6 +260,16 @@ public:
 
     const bool chorus_on = params.chorus_on.load(std::memory_order_relaxed);
     const float chorus_mix = params.chorus_mix.load(std::memory_order_relaxed);
+    const bool delay_on = params.delay_on.load(std::memory_order_relaxed);
+
+    const float delay_time = params.delay_time.load(std::memory_order_relaxed);
+
+    const float delay_feedback =
+        std::min(0.95f, params.delay_feedback.load(std::memory_order_relaxed));
+
+    const float delay_mix = params.delay_mix.load(std::memory_order_relaxed);
+
+    const float loop_lvl = this->loop_lvl.load(std::memory_order_relaxed);
 
     const bool metro_on = params.metro_on.load(std::memory_order_relaxed);
     const float bpm = params.bpm.load(std::memory_order_relaxed);
@@ -391,40 +472,88 @@ public:
         chorus_width = (chorus_width + 1) % CHORUS_LEN;
       }
 
-      if (params.delay_on.load(std::memory_order_relaxed)) {
-        const float delay_time =
-            params.delay_time.load(std::memory_order_relaxed);
-        const float delay_feedback =
-            params.delay_feedback.load(std::memory_order_relaxed);
-        const float delay_mix =
-            params.delay_mix.load(std::memory_order_relaxed);
-
+      if (delay_on) {
         const int dlen = (int)(delay_time * SAMPLE_RATE);
+
         int rpos = delay_write - dlen;
+
         if (rpos < 0)
-          rpos += DELAY_LEN; // read head doesn't move
+          rpos += DELAY_LEN;
 
         const float echo = delay_buffer[rpos];
+
         delay_buffer[delay_write] = sample + delay_feedback * echo;
+
         delay_write = (delay_write + 1) % DELAY_LEN;
 
         sample += delay_mix * echo;
       }
 
+      if (beat_edge) {
+        beat_edge = false; // Consume the beat edge here
+
+        if (pending == LOOP_REC) {
+          lstate = LOOP_REC;
+          loop_pos = 0;
+          pending = -1;
+        }
+      }
+
       if (lstate == LOOP_REC) {
-        loop_buffer[loop_pos++] = sample;
+
+        // First recording: overwrite the target tape.
+        track_buf[rec_track][loop_pos++] = sample;
 
         if (loop_pos >= LOOP_MAX) {
           loop_len = LOOP_MAX;
           loop_pos = 0;
+          track_virgin[rec_track] = false;
           lstate = LOOP_PLAY;
         }
 
-      } else if (lstate == LOOP_PLAY && loop_len > 0) {
-        sample +=
-            loop_lvl.load(std::memory_order_relaxed) * loop_buffer[loop_pos];
+      } else if (loop_len > 0 && (lstate == LOOP_PLAY || lstate == LOOP_DUB)) {
 
+        float loop_out = 0.0f;
+
+        // 1. Read all audible tracks.
+        for (int t = 0; t < NUM_TRACKS; ++t) {
+          if (!track_virgin[t] &&
+              !track_mute[t].load(std::memory_order_relaxed)) {
+
+            loop_out += track_buf[t][loop_pos];
+          }
+        }
+
+        // 2. Write the target track when dubbing.
+        if (lstate == LOOP_DUB) {
+          if (dub_overwrite)
+            track_buf[rec_track][loop_pos] = sample;
+          else
+            track_buf[rec_track][loop_pos] += sample;
+        }
+
+        // 3. Mix loop playback.
+        sample += loop_lvl * loop_out;
+
+        // 4. Advance transport.
         loop_pos = (loop_pos + 1) % loop_len;
+
+        // 5. Handle loop boundary.
+        if (loop_pos == 0) {
+
+          if (lstate == LOOP_DUB && dub_overwrite) {
+            track_virgin[rec_track] = false;
+            dub_overwrite = false;
+          }
+
+          if (pending >= 0) {
+            lstate = (LoopState)pending;
+            pending = -1;
+
+            if (lstate == LOOP_DUB)
+              dub_overwrite = track_virgin[rec_track];
+          }
+        }
       }
 
       if (metro_on) {
@@ -434,6 +563,7 @@ public:
           metro_phase += SAMPLE_RATE * 60.0f / bpm;
 
           click_env = 1.0f;
+          beat_edge = true;
           click_phase = 0.0f;
 
           // Accent first beat of every bar
@@ -453,10 +583,21 @@ public:
           click_env *= 0.9990f;
         }
       }
+
       out[i] = master * sample;
     }
 
     loop_state_hud.store(lstate, std::memory_order_relaxed);
+    loop_pending_hud.store(pending, std::memory_order_relaxed);
+
+    for (int t = 0; t < NUM_TRACKS; ++t) {
+      track_hud[t].store(
+          (t == rec_track && (lstate == LOOP_REC || lstate == LOOP_DUB)) ? 3
+          : track_virgin[t]                                              ? 0
+          : track_mute[t].load(std::memory_order_relaxed)                ? 2
+                                                                         : 1,
+          std::memory_order_relaxed);
+    }
   }
 
 private:
@@ -464,9 +605,21 @@ private:
 
   SpscQueue<NoteEvent> queue_;
 
-  float loop_buffer[LOOP_MAX] = {};
-  int loop_len = 0, loop_pos = 0;
+  float track_buf[NUM_TRACKS][LOOP_MAX] = {};
+
+  bool track_virgin[NUM_TRACKS] = {true, true, true, true};
+
+  int rec_track = 0;
+  bool dub_overwrite = false;
+
+  int loop_len = 0;
+  int loop_pos = 0;
+
   LoopState lstate = LOOP_EMPTY;
+  int pending = -1;
+
+  bool beat_edge = false;
+
   SpscQueue<LoopCmd> cmds_;
 
   float cutoff_smooth = 100.0f;

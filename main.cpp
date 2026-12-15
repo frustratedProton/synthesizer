@@ -1,6 +1,7 @@
 #include "core/synth.hpp"
 #include "raylib.h"
 #include <atomic>
+#include <cstdio>
 
 // physical key truth (Windows): bypasses the lossy message pipeline
 #ifdef _WIN32
@@ -70,6 +71,7 @@ static void audio_callback(void *buffer, unsigned int frames) {
 
 int main() {
   int octave = 0;
+  int sel = 0;
 
   int held_note[NUM_KEYS];
 
@@ -258,11 +260,25 @@ int main() {
     if (synth.params.bpm > 240.0f)
       synth.params.bpm = 240.0f;
 
-    if (IsKeyPressed(KEY_SPACE))
-      synth.loop_toggle();
+    // 0 = select next track
+    if (IsKeyPressed(KEY_ZERO)) {
+      sel = (sel + 1) % syn::NUM_TRACKS;
+    }
 
+    // 9 = mute/unmute selected track
+    if (IsKeyPressed(KEY_NINE)) {
+      const bool muted = synth.track_mute[sel].load(std::memory_order_relaxed);
+
+      synth.track_mute[sel].store(!muted, std::memory_order_relaxed);
+    }
+
+    // SPACE = toggle selected track
+    if (IsKeyPressed(KEY_SPACE))
+      synth.loop_toggle(sel);
+
+    // A = clear selected track
     if (IsKeyPressed(KEY_A))
-      synth.loop_clear();
+      synth.loop_clear(sel);
 
     const bool focused = IsWindowFocused();
 
@@ -310,6 +326,28 @@ int main() {
     const float bpm = synth.params.bpm.load(std::memory_order_relaxed);
     const bool metro_on = synth.params.metro_on.load(std::memory_order_relaxed);
     const int ls = synth.loop_state_hud.load(std::memory_order_relaxed);
+    const int lp = synth.loop_pending_hud.load(std::memory_order_relaxed);
+
+    int track_status[syn::NUM_TRACKS];
+
+    for (int t = 0; t < syn::NUM_TRACKS; ++t) {
+      track_status[t] = synth.track_hud[t].load(std::memory_order_relaxed);
+    }
+
+    char track_strip[64] = "TRK: ";
+    int offset = 5;
+
+    for (int t = 0; t < syn::NUM_TRACKS; ++t) {
+
+      const char symbol = track_status[t] == 0   ? '.'
+                          : track_status[t] == 1 ? '#'
+                          : track_status[t] == 2 ? 'M'
+                                                 : 'R';
+
+      offset +=
+          snprintf(track_strip + offset, sizeof(track_strip) - offset, "%s%c%s",
+                   t == sel ? "[" : " ", symbol, t == sel ? "]" : " ");
+    }
 
     BeginDrawing();
     ClearBackground(BLACK);
@@ -374,13 +412,26 @@ int main() {
                         (int)(bpm + 0.5f)),
              20, 270, 18, metro_on ? GREEN : GRAY);
 
-    DrawText(ls == 1   ? "LOOP: REC [SPACE]=set  (A)=clear"
-             : ls == 2 ? "LOOP: PLAYING"
-                       : "LOOP: empty [SPACE]=rec",
-             20, 315, 18,
-             ls == 1   ? RED
-             : ls == 2 ? GREEN
-                       : GRAY);
+    DrawText(track_strip, 20, 295, 18, RAYWHITE);
+
+    const char *loop_text =
+        lp == syn::LOOP_REC ? "LOOP: REC QUEUED (on the beat)"
+        : (lp == syn::LOOP_DUB && ls == syn::LOOP_PLAY)
+            ? "LOOP: PLAYING -> dub at loop top"
+        : (lp == syn::LOOP_PLAY && ls == syn::LOOP_DUB)
+            ? "LOOP: OVERDUB -> out at loop top"
+        : ls == syn::LOOP_REC  ? "LOOP: REC [SPACE]=set  (A)=clear"
+        : ls == syn::LOOP_PLAY ? "LOOP: PLAYING [SPACE]=dub"
+        : ls == syn::LOOP_DUB  ? "LOOP: OVERDUB [SPACE]=done  (A)=clear"
+                               : "LOOP: empty [SPACE]=rec";
+
+    const Color loop_color = lp >= 0                ? YELLOW
+                             : ls == syn::LOOP_REC  ? RED
+                             : ls == syn::LOOP_PLAY ? GREEN
+                             : ls == syn::LOOP_DUB  ? ORANGE
+                                                    : GRAY;
+
+    DrawText(loop_text, 20, 315, 18, loop_color);
 
     EndDrawing();
   }

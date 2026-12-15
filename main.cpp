@@ -73,13 +73,17 @@ int main() {
   int octave = 0;
   int sel = 0;
 
+  // sequence ui stuff
+  bool seq_edit = false;
+  int seq_cursor = 0;
+
   int held_note[NUM_KEYS];
 
   for (int k = 0; k < NUM_KEYS; ++k) {
     held_note[k] = -1;
   }
 
-  InitWindow(618, 350, "SYNTH");
+  InitWindow(618, 390, "SYNTH");
   SetTargetFPS(60);
 
   InitAudioDevice();
@@ -273,12 +277,29 @@ int main() {
     }
 
     // SPACE = toggle selected track
-    if (IsKeyPressed(KEY_SPACE))
-      synth.loop_toggle(sel);
+    if (IsKeyPressed(KEY_SPACE)) {
+      if (seq_edit) {
+        synth.seq_note[seq_cursor].store(-1, std::memory_order_relaxed);
+        seq_cursor = (seq_cursor + 1) % 16;
+      } else {
+        synth.loop_toggle(sel);
+      }
+    }
 
     // A = clear selected track
     if (IsKeyPressed(KEY_A))
       synth.loop_clear(sel);
+
+    // 4 = sequencer run/stop
+    if (IsKeyPressed(KEY_FOUR)) {
+      synth.seq_on.store(!synth.seq_on.load(std::memory_order_relaxed),
+                         std::memory_order_relaxed);
+    }
+
+    // 8 = sequencer edit mode
+    if (IsKeyPressed(KEY_EIGHT)) {
+      seq_edit = !seq_edit;
+    }
 
     const bool focused = IsWindowFocused();
 
@@ -287,8 +308,16 @@ int main() {
 
       if (down && held_note[k] < 0) { // my own rising edge
         const int note = 60 + KEYS[k].semitone + 12 * octave;
+
         held_note[k] = note;
         synth.note_on(note);
+
+        // record note into sequencer while editing
+        if (seq_edit) {
+          synth.seq_note[seq_cursor].store(note, std::memory_order_relaxed);
+
+          seq_cursor = (seq_cursor + 1) % 16;
+        }
       }
 
       if (!down && held_note[k] >= 0) { // my own falling edge
@@ -412,7 +441,38 @@ int main() {
                         (int)(bpm + 0.5f)),
              20, 270, 18, metro_on ? GREEN : GRAY);
 
-    DrawText(track_strip, 20, 295, 18, RAYWHITE);
+    // Sequencer HUD
+    char seq_strip[96] = "SEQ: ";
+    int seq_offset = 5;
+
+    const int playhead = synth.seq_step_hud.load(std::memory_order_relaxed);
+
+    const bool seq_running = synth.seq_on.load(std::memory_order_relaxed);
+
+    for (int s = 0; s < 16; ++s) {
+      const int note = synth.seq_note[s].load(std::memory_order_relaxed);
+
+      char symbol = (note >= 0) ? '#' : '.';
+
+      // Playhead takes priority over note/rest symbol
+      if (s == playhead)
+        symbol = '*';
+
+      if (seq_edit && s == seq_cursor) {
+        seq_offset += snprintf(seq_strip + seq_offset,
+                               sizeof(seq_strip) - seq_offset, "[%c]", symbol);
+      } else {
+        seq_offset += snprintf(seq_strip + seq_offset,
+                               sizeof(seq_strip) - seq_offset, "%c", symbol);
+      }
+    }
+
+    DrawText(TextFormat("%s  %s  %s (4=RUN 8=EDIT)", seq_strip,
+                        seq_running ? "RUN" : "STOP",
+                        seq_edit ? "EDIT" : "PLAY"),
+             20, 295, 18, seq_running ? GREEN : RAYWHITE);
+
+    DrawText(track_strip, 20, 320, 18, RAYWHITE);
 
     const char *loop_text =
         lp == syn::LOOP_REC ? "LOOP: REC QUEUED (on the beat)"
@@ -431,7 +491,7 @@ int main() {
                              : ls == syn::LOOP_DUB  ? ORANGE
                                                     : GRAY;
 
-    DrawText(loop_text, 20, 315, 18, loop_color);
+    DrawText(loop_text, 20, 335, 18, loop_color);
 
     EndDrawing();
   }

@@ -122,6 +122,11 @@ class Synth {
 public:
   Params params;
 
+  std::atomic<bool> seq_on{false};
+  std::atomic<int> seq_note[16] = {-1, -1, -1, -1, -1, -1, -1, -1,
+                                   -1, -1, -1, -1, -1, -1, -1, -1};
+  std::atomic<int> seq_step_hud{0};
+
   std::atomic<int> loop_state_hud{LOOP_EMPTY}; // audio thread writes, UI reads
   std::atomic<float> loop_lvl{1.0f};           // add to Params if you prefer
   std::atomic<int> loop_pending_hud{-1};
@@ -274,6 +279,7 @@ public:
     const bool metro_on = params.metro_on.load(std::memory_order_relaxed);
     const float bpm = params.bpm.load(std::memory_order_relaxed);
     const float master = params.master.load(std::memory_order_relaxed);
+    const bool seq_on_local = seq_on.load(std::memory_order_relaxed);
 
     for (int i = 0; i < frames; ++i) {
       const float lfo = sinf(lfo_phase); // shared lfo
@@ -556,32 +562,53 @@ public:
         }
       }
 
-      if (metro_on) {
-        metro_phase -= 1.0f;
+      tick_phase -= 1.0f;
 
-        if (metro_phase <= 0.0f) {
-          metro_phase += SAMPLE_RATE * 60.0f / bpm;
+      if (tick_phase <= 0.0f) {
+        tick_phase += SAMPLE_RATE * 15.0f / bpm;
 
-          click_env = 1.0f;
+        const int step = tick;
+        tick = (tick + 1) % 16; // 16 beats per step
+
+        if (step % 4 == 0) {
           beat_edge = true;
-          click_phase = 0.0f;
 
-          // Accent first beat of every bar
-          click_freq = (beat == 0) ? 1760.0f : 880.0f;
-
-          beat = (beat + 1) % 4;
+          if (metro_on) {
+            click_env = 1.0f;
+            click_phase = 0.0f;
+            click_freq = (step == 0) ? 1760.0f : 880.0f;
+          }
         }
 
-        if (click_env > 0.0005f) {
-          sample += 0.4f * click_env * sinf(click_phase);
+        if (seq_on_local) {
+          if (seq_last >= 0)
+            handle_note_off(seq_last);
 
-          click_phase += 2.0f * PI_F * click_freq / SAMPLE_RATE;
+          const int n = seq_note[step].load(std::memory_order_relaxed);
 
-          if (click_phase >= 2.0f * PI_F)
-            click_phase -= 2.0f * PI_F;
-
-          click_env *= 0.9990f;
+          if (n >= 0) {
+            handle_note_on(n);
+            seq_last = n;
+          } else {
+            seq_last = -1;
+          }
+        } else if (seq_last >= 0) {
+          handle_note_off(seq_last);
+          seq_last = -1;
         }
+
+        seq_step_hud.store(step, std::memory_order_relaxed);
+      }
+
+      if (metro_on && click_env > 0.0005f) {
+        sample += 0.4f * click_env * sinf(click_phase);
+        click_phase += 2.0f * PI_F * click_freq / SAMPLE_RATE;
+
+        if (click_phase >= 2.0f * PI_F) {
+          click_phase -= 2.0f * PI_F;
+        }
+
+        click_env *= 0.9990f;
       }
 
       out[i] = master * sample;
@@ -635,9 +662,13 @@ private:
   float delay_buffer[DELAY_LEN] = {};
   int delay_write = 0;
 
-  float metro_phase = 0.0f;
-  float click_phase = 0.0f, click_env = 0.0f, click_freq = 880.0f;
-  int beat = 0;
+  float tick_phase = 0.0f;
+  int tick = 0;
+  int seq_last = -1;
+
+  float click_phase = 0.0f;
+  float click_env = 0.0f;
+  float click_freq = 880.0f;
 
   uint32_t rng = 0x12345678;
   float noise_sample() {

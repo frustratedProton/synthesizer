@@ -1,5 +1,6 @@
 #include "core/synth.hpp"
 #include "raylib.h"
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 
@@ -69,6 +70,78 @@ static void audio_callback(void *buffer, unsigned int frames) {
   synth.process((float *)buffer, (int)frames);
 }
 
+static int ui_active = -1;
+
+enum { UI_BTN_METRO = 0, UI_SLD_BPM };
+
+static bool ui_button(int id, Rectangle r, const char *label, bool active) {
+  Vector2 mouse = GetMousePosition();
+  bool hovered = CheckCollisionPointRec(mouse, r);
+  bool clicked = false;
+
+  if (ui_active == -1 && hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    ui_active = id;
+  }
+
+  if (ui_active == id && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+    if (hovered)
+      clicked = true;
+
+    ui_active = -1;
+  }
+
+  Color bg = active ? DARKGREEN : DARKGRAY;
+
+  if (hovered)
+    bg = active ? GREEN : GRAY;
+
+  DrawRectangleRec(r, bg);
+  DrawRectangleLinesEx(r, 1, RAYWHITE);
+
+  int tw = MeasureText(label, 12);
+
+  DrawText(label, (int)(r.x + (r.width - tw) / 2),
+           (int)(r.y + (r.height - 12) / 2), 12, RAYWHITE);
+
+  return clicked;
+}
+
+static bool ui_slider(int id, Rectangle r, float min_val, float max_val,
+                      float *value) {
+  Vector2 mouse = GetMousePosition();
+  bool hovered = CheckCollisionPointRec(mouse, r);
+  bool changed = false;
+
+  if (ui_active == -1 && hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    ui_active = id;
+  }
+
+  if (ui_active == id) {
+    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+
+      float t = (mouse.x - r.x) / r.width;
+      t = std::clamp(t, 0.0f, 1.0f);
+
+      float new_value = min_val + t * (max_val - min_val);
+
+      if (new_value != *value) {
+        *value = new_value;
+        changed = true;
+      }
+
+    } else {
+      ui_active = -1;
+    }
+  }
+
+  DrawRectangleRec(r, DARKGRAY);
+  float t = (*value - min_val) / (max_val - min_val);
+  DrawRectangleRec({r.x, r.y, r.width * t, r.height}, GREEN);
+  DrawRectangleLinesEx(r, 1, RAYWHITE);
+
+  return changed;
+}
+
 int main() {
   int octave = 0;
   int sel = 0;
@@ -83,7 +156,7 @@ int main() {
     held_note[k] = -1;
   }
 
-  InitWindow(618, 390, "SYNTH");
+  InitWindow(720, 470, "SYNTH");
   SetTargetFPS(60);
 
   InitAudioDevice();
@@ -492,6 +565,29 @@ int main() {
                                                     : GRAY;
 
     DrawText(loop_text, 20, 335, 18, loop_color);
+
+    // metronome btn
+    {
+      const bool metro = synth.params.metro_on.load(std::memory_order_relaxed);
+
+      if (ui_button(UI_BTN_METRO, {10, 390, 90, 30}, "METRO", metro)) {
+        synth.params.metro_on.store(!metro, std::memory_order_relaxed);
+      }
+    }
+
+    // BPM slider
+    {
+      float bpm_value = synth.params.bpm.load(std::memory_order_relaxed);
+
+      DrawText("BPM", 120, 390, 16, RAYWHITE);
+
+      if (ui_slider(UI_SLD_BPM, {165, 390, 220, 18}, 40.0f, 240.0f,
+                    &bpm_value)) {
+        synth.params.bpm.store(bpm_value, std::memory_order_relaxed);
+      }
+
+      DrawText(TextFormat("%.0f", bpm_value), 395, 390, 18, GREEN);
+    }
 
     EndDrawing();
   }

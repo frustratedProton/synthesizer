@@ -568,7 +568,7 @@ public:
         tick_phase += SAMPLE_RATE * 15.0f / bpm;
 
         const int step = tick;
-        tick = (tick + 1) % 16; // 16 beats per step
+        tick = (tick + 1) % 16; // 16 steps per bar
 
         if (step % 4 == 0) {
           beat_edge = true;

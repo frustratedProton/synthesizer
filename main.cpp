@@ -72,7 +72,30 @@ static void audio_callback(void *buffer, unsigned int frames) {
 
 static int ui_active = -1;
 
-enum { UI_BTN_METRO = 0, UI_SLD_BPM };
+enum {
+  UI_BTN_METRO = 0,
+  UI_SLD_BPM,
+
+  UI_SLD_LOOP,
+
+  UI_BTN_TRK_0,
+  UI_BTN_TRK_1,
+  UI_BTN_TRK_2,
+  UI_BTN_TRK_3,
+
+  UI_BTN_MUTE_0,
+  UI_BTN_MUTE_1,
+  UI_BTN_MUTE_2,
+  UI_BTN_MUTE_3,
+
+  UI_BTN_SEQ_RUN,
+  UI_BTN_SEQ_EDIT,
+
+  UI_SLD_LVL_0,
+  UI_SLD_LVL_1,
+  UI_SLD_LVL_2,
+  UI_SLD_LVL_3,
+};
 
 static bool ui_button(int id, Rectangle r, const char *label, bool active) {
   Vector2 mouse = GetMousePosition();
@@ -156,7 +179,7 @@ int main() {
     held_note[k] = -1;
   }
 
-  InitWindow(720, 470, "SYNTH");
+  InitWindow(720, 600, "SYNTH");
   SetTargetFPS(60);
 
   InitAudioDevice();
@@ -587,6 +610,62 @@ int main() {
       }
 
       DrawText(TextFormat("%.0f", bpm_value), 395, 390, 18, GREEN);
+    }
+
+    // loop level slider
+    {
+      float loop_value = synth.loop_lvl.load(std::memory_order_relaxed);
+      DrawText("LOOP", 10, 435, 16, RAYWHITE);
+      if (ui_slider(UI_SLD_LOOP, {65, 435, 220, 18}, 0.0f, 1.0f, &loop_value)) {
+        synth.loop_lvl.store(loop_value, std::memory_order_relaxed);
+      }
+
+      DrawText(TextFormat("%.0f%%", loop_value * 100), 295, 435, 18, GREEN);
+    }
+
+    // track selection button
+    {
+      const int x = 10;
+      const int y = 470;
+      const int w = 65;
+      const int h = 30;
+      const int gap = 8;
+
+      for (int t = 0; t < syn::NUM_TRACKS; ++t) {
+        const float bx = (float)(x + t * (w + gap));
+        if (ui_button(UI_BTN_TRK_0 + t, {bx, (float)y, (float)w, (float)h},
+                      TextFormat("TRK %d", t + 1), sel == t)) {
+          sel = t;
+        }
+
+        const bool mu = synth.track_mute[t].load(std::memory_order_relaxed);
+
+        if (ui_button(UI_BTN_MUTE_0 + t,
+                      {bx, (float)(y + h + 6), (float)w, 24.0f}, "MUTE", mu)) {
+          synth.track_mute[t].store(!mu, std::memory_order_relaxed);
+        }
+
+        float lvl = synth.track_lvl[t].load(std::memory_order_relaxed);
+
+        if (ui_slider(UI_SLD_LVL_0 + t,
+                      {bx, (float)(y + h + 36), (float)w, 14.0f}, 0.0f, 1.5f,
+                      &lvl)) {
+          synth.track_lvl[t].store(lvl, std::memory_order_relaxed);
+        }
+      }
+    }
+
+    // sequencer btn
+    {
+      const bool running = synth.seq_on.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_SEQ_RUN, {10, 560, 110, 24}, "SEQ RUN", running)) {
+        synth.seq_on.store(!running, std::memory_order_relaxed);
+      }
+      if (ui_button(UI_BTN_SEQ_EDIT, {135, 560, 110, 24}, "SEQ EDIT",
+                    seq_edit)) {
+
+        seq_edit = !seq_edit;
+      }
     }
 
     EndDrawing();

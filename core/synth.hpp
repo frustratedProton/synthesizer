@@ -131,6 +131,7 @@ public:
   std::atomic<float> loop_lvl{1.0f};           // add to Params if you prefer
   std::atomic<int> loop_pending_hud{-1};
   std::atomic<bool> track_mute[NUM_TRACKS]{};
+  std::atomic<float> track_lvl[NUM_TRACKS]{1.0f, 1.0f, 1.0f, 1.0f};
   std::atomic<int> track_hud[NUM_TRACKS]{};
 
   void loop_toggle(int t) {
@@ -280,6 +281,10 @@ public:
     const float bpm = params.bpm.load(std::memory_order_relaxed);
     const float master = params.master.load(std::memory_order_relaxed);
     const bool seq_on_local = seq_on.load(std::memory_order_relaxed);
+
+    float tlvl[NUM_TRACKS];
+    for (int t = 0; t < NUM_TRACKS; ++t)
+      tlvl[t] = track_lvl[t].load(std::memory_order_relaxed);
 
     for (int i = 0; i < frames; ++i) {
       const float lfo = sinf(lfo_phase); // shared lfo
@@ -526,7 +531,7 @@ public:
           if (!track_virgin[t] &&
               !track_mute[t].load(std::memory_order_relaxed)) {
 
-            loop_out += track_buf[t][loop_pos];
+            loop_out += tlvl[t] * track_buf[t][loop_pos];
           }
         }
 

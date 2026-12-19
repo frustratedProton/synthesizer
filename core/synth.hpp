@@ -12,6 +12,7 @@ constexpr int CHORUS_LEN = 2048;
 constexpr int DELAY_LEN = SAMPLE_RATE * 2;
 constexpr int LOOP_MAX = SAMPLE_RATE * 30;
 constexpr int NUM_TRACKS = 4;
+constexpr int LOOP_FADE = SAMPLE_RATE / 100; // 10ms
 
 struct LoopCmd {
   bool clear;
@@ -526,16 +527,34 @@ public:
 
         float loop_out = 0.0f;
 
-        // 1. Read all audible tracks.
+        const bool in_fade =
+            (loop_len > 3 * LOOP_FADE) && (loop_pos >= loop_len - LOOP_FADE);
+        float fa = 1.0f, fb = 0.0f;
+        int head = 0;
+
+        if (in_fade) {
+          const float g =
+              (float)(loop_pos - (loop_len - LOOP_FADE)) / (float)LOOP_FADE;
+
+          fa = sqrtf(1.0f - g);
+          fb = sqrtf(g);
+
+          head = loop_pos - (loop_len - LOOP_FADE);
+        }
+
         for (int t = 0; t < NUM_TRACKS; ++t) {
           if (!track_virgin[t] &&
               !track_mute[t].load(std::memory_order_relaxed)) {
+            float s = track_buf[t][loop_pos];
 
-            loop_out += tlvl[t] * track_buf[t][loop_pos];
+            if (in_fade) {
+              s = fa * s + fb * track_buf[t][head];
+            }
+
+            loop_out += tlvl[t] * s;
           }
         }
 
-        // 2. Write the target track when dubbing.
         if (lstate == LOOP_DUB) {
           if (dub_overwrite)
             track_buf[rec_track][loop_pos] = sample;
@@ -543,13 +562,9 @@ public:
             track_buf[rec_track][loop_pos] += sample;
         }
 
-        // 3. Mix loop playback.
         sample += loop_lvl * loop_out;
-
-        // 4. Advance transport.
         loop_pos = (loop_pos + 1) % loop_len;
 
-        // 5. Handle loop boundary.
         if (loop_pos == 0) {
 
           if (lstate == LOOP_DUB && dub_overwrite) {

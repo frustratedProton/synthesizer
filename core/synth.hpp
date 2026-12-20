@@ -84,6 +84,10 @@ struct Params {
   std::atomic<bool> metro_on{false};
   std::atomic<float> bpm{120.0f};
 
+  // distortion
+  std::atomic<bool> dist_on{false};
+  std::atomic<float> drive{2.0f};
+
   std::atomic<float> master{0.6f};
 };
 
@@ -267,14 +271,15 @@ public:
 
     const bool chorus_on = params.chorus_on.load(std::memory_order_relaxed);
     const float chorus_mix = params.chorus_mix.load(std::memory_order_relaxed);
+
     const bool delay_on = params.delay_on.load(std::memory_order_relaxed);
-
     const float delay_time = params.delay_time.load(std::memory_order_relaxed);
-
     const float delay_feedback =
         std::min(0.95f, params.delay_feedback.load(std::memory_order_relaxed));
-
     const float delay_mix = params.delay_mix.load(std::memory_order_relaxed);
+
+    const bool dist_on = params.dist_on.load(std::memory_order_relaxed);
+    const float drive = params.drive.load(std::memory_order_relaxed);
 
     const float loop_lvl = this->loop_lvl.load(std::memory_order_relaxed);
 
@@ -421,6 +426,9 @@ public:
       const float noise = noise_sample();
 
       float sample = mix * 0.25f + noise_lvl * noise * env_max;
+
+      if (dist_on)
+        sample = tanhf(drive * sample);
 
       cutoff_smooth += (cutoff - cutoff_smooth) * 0.002f;
 

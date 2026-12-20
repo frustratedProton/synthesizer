@@ -21,7 +21,7 @@ static bool key_physically_down(int rl_key) { return IsKeyDown(rl_key); }
 
 constexpr int SAMPLE_SIZE = 32;
 constexpr int CHANNELS = 1; // mono audio
-constexpr int BUFFER_SIZE = 1024;
+constexpr int BUFFER_SIZE = 256;
 
 struct KeyNote {
   int key;
@@ -95,6 +95,9 @@ enum {
   UI_SLD_LVL_1,
   UI_SLD_LVL_2,
   UI_SLD_LVL_3,
+
+  UI_BTN_DIST,
+  UI_SLD_DRIVE,
 };
 
 static bool ui_button(int id, Rectangle r, const char *label, bool active) {
@@ -634,7 +637,7 @@ int main() {
       for (int t = 0; t < syn::NUM_TRACKS; ++t) {
         const float bx = (float)(x + t * (w + gap));
         if (ui_button(UI_BTN_TRK_0 + t, {bx, (float)y, (float)w, (float)h},
-                      TextFormat("TRK %d", t + 1), sel == t)) {
+                      TextFormat("TRK %id", t + 1), sel == t)) {
           sel = t;
         }
 
@@ -653,6 +656,22 @@ int main() {
           synth.track_lvl[t].store(lvl, std::memory_order_relaxed);
         }
       }
+    }
+
+    // Distortion controls
+    {
+      const bool dist = synth.params.dist_on.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_DIST, {270, 560, 100, 24}, "DIST", dist)) {
+        synth.params.dist_on.store(!dist, std::memory_order_relaxed);
+      }
+
+      float drive = synth.params.drive.load(std::memory_order_relaxed);
+      DrawText("DRIVE", 385, 560, 16, RAYWHITE);
+
+      if (ui_slider(UI_SLD_DRIVE, {440, 560, 180, 18}, 1.0f, 8.0f, &drive)) {
+        synth.params.drive.store(drive, std::memory_order_relaxed);
+      }
+      DrawText(TextFormat("%.2f", drive), 625, 560, 18, GREEN);
     }
 
     // sequencer btn

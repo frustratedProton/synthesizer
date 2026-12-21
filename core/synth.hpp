@@ -72,7 +72,7 @@ struct Params {
 
   // chorus stuff
   std::atomic<bool> chorus_on{false};
-  std::atomic<float> chorus_mix{0.7f};
+  std::atomic<float> chorus_mix{0.35f};
 
   // delay stuff
   std::atomic<bool> delay_on{false};
@@ -84,9 +84,14 @@ struct Params {
   std::atomic<bool> metro_on{false};
   std::atomic<float> bpm{120.0f};
 
-  // distortion
+  // distortion stuff
   std::atomic<bool> dist_on{false};
   std::atomic<float> drive{2.0f};
+
+  // compressor stuff
+  std::atomic<bool> comp_on{false};
+  std::atomic<float> comp_thresh{0.5f};
+  std::atomic<float> comp_ratio{4.0f}; // 4:1
 
   std::atomic<float> master{0.6f};
 };
@@ -138,6 +143,7 @@ public:
   std::atomic<bool> track_mute[NUM_TRACKS]{};
   std::atomic<float> track_lvl[NUM_TRACKS]{1.0f, 1.0f, 1.0f, 1.0f};
   std::atomic<int> track_hud[NUM_TRACKS]{};
+  std::atomic<float> comp_gr_hud{1.0f};
 
   void loop_toggle(int t) {
     if (t >= 0 && t < NUM_TRACKS)
@@ -280,6 +286,13 @@ public:
 
     const bool dist_on = params.dist_on.load(std::memory_order_relaxed);
     const float drive = params.drive.load(std::memory_order_relaxed);
+    const float dist_makeup = 1.0f / sqrtf(drive);
+
+    const bool comp_on_l = params.comp_on.load(std::memory_order_relaxed);
+    const float cth = params.comp_thresh.load(std::memory_order_relaxed);
+    const float cra = params.comp_ratio.load(std::memory_order_relaxed);
+    constexpr float COMP_ATT = 0.0045f;  // ~5ms reach
+    constexpr float COMP_REL = 0.00023f; // ~100ms let-go
 
     const float loop_lvl = this->loop_lvl.load(std::memory_order_relaxed);
 
@@ -287,6 +300,8 @@ public:
     const float bpm = params.bpm.load(std::memory_order_relaxed);
     const float master = params.master.load(std::memory_order_relaxed);
     const bool seq_on_local = seq_on.load(std::memory_order_relaxed);
+
+    float comp_gain = 1.0f;
 
     float tlvl[NUM_TRACKS];
     for (int t = 0; t < NUM_TRACKS; ++t)
@@ -428,7 +443,7 @@ public:
       float sample = mix * 0.25f + noise_lvl * noise * env_max;
 
       if (dist_on)
-        sample = tanhf(drive * sample);
+        sample = tanhf(drive * sample) * dist_makeup;
 
       cutoff_smooth += (cutoff - cutoff_smooth) * 0.002f;
 
@@ -474,7 +489,6 @@ public:
 
         // delay 15ms +/- 6ms
         const float delay = (0.015f + 0.006f * clfo) * SAMPLE_RATE;
-
         float rpos = (float)chorus_width - delay;
 
         if (rpos < 0.0f) {
@@ -494,18 +508,13 @@ public:
 
       if (delay_on) {
         const int dlen = (int)(delay_time * SAMPLE_RATE);
-
         int rpos = delay_write - dlen;
-
         if (rpos < 0)
           rpos += DELAY_LEN;
 
         const float echo = delay_buffer[rpos];
-
         delay_buffer[delay_write] = sample + delay_feedback * echo;
-
         delay_write = (delay_write + 1) % DELAY_LEN;
-
         sample += delay_mix * echo;
       }
 
@@ -532,9 +541,7 @@ public:
         }
 
       } else if (loop_len > 0 && (lstate == LOOP_PLAY || lstate == LOOP_DUB)) {
-
         float loop_out = 0.0f;
-
         const bool in_fade =
             (loop_len > 3 * LOOP_FADE) && (loop_pos >= loop_len - LOOP_FADE);
         float fa = 1.0f, fb = 0.0f;
@@ -628,6 +635,21 @@ public:
         seq_step_hud.store(step, std::memory_order_relaxed);
       }
 
+      comp_gain = 1.0f;
+
+      if (comp_on_l) {
+        const float level = fabsf(sample);
+        const float k = (level > comp_env) ? COMP_ATT : COMP_REL;
+        comp_env += (level - comp_env) * k;
+
+        if (comp_env > cth) {
+          const float over = comp_env - cth;
+          comp_gain = (cth + over / cra) / comp_env;
+        }
+
+        sample *= comp_gain;
+      }
+
       if (metro_on && click_env > 0.0005f) {
         sample += 0.4f * click_env * sinf(click_phase);
         click_phase += 2.0f * PI_F * click_freq / SAMPLE_RATE;
@@ -644,6 +666,7 @@ public:
 
     loop_state_hud.store(lstate, std::memory_order_relaxed);
     loop_pending_hud.store(pending, std::memory_order_relaxed);
+    comp_gr_hud.store(comp_gain, std::memory_order_relaxed);
 
     for (int t = 0; t < NUM_TRACKS; ++t) {
       track_hud[t].store(
@@ -689,6 +712,8 @@ private:
 
   float delay_buffer[DELAY_LEN] = {};
   int delay_write = 0;
+
+  float comp_env = 0.0f;
 
   float tick_phase = 0.0f;
   int tick = 0;

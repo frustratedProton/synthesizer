@@ -98,6 +98,10 @@ enum {
 
   UI_BTN_DIST,
   UI_SLD_DRIVE,
+
+  UI_BTN_COMP,
+  UI_SLD_CTH,
+  UI_SLD_CRA,
 };
 
 static bool ui_button(int id, Rectangle r, const char *label, bool active) {
@@ -182,7 +186,7 @@ int main() {
     held_note[k] = -1;
   }
 
-  InitWindow(720, 600, "SYNTH");
+  InitWindow(720, 640, "SYNTH");
   SetTargetFPS(60);
 
   InitAudioDevice();
@@ -637,7 +641,7 @@ int main() {
       for (int t = 0; t < syn::NUM_TRACKS; ++t) {
         const float bx = (float)(x + t * (w + gap));
         if (ui_button(UI_BTN_TRK_0 + t, {bx, (float)y, (float)w, (float)h},
-                      TextFormat("TRK %id", t + 1), sel == t)) {
+                      TextFormat("TRK %d", t + 1), sel == t)) {
           sel = t;
         }
 
@@ -685,6 +689,33 @@ int main() {
 
         seq_edit = !seq_edit;
       }
+    }
+
+    // Compressor controls
+    {
+      const bool comp = synth.params.comp_on.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_COMP, {10, 600, 70, 24}, "COMP", comp)) {
+        synth.params.comp_on.store(!comp, std::memory_order_relaxed);
+      }
+
+      float th = synth.params.comp_thresh.load(std::memory_order_relaxed);
+      DrawText("TH", 90, 604, 14, RAYWHITE);
+      if (ui_slider(UI_SLD_CTH, {115, 600, 120, 18}, 0.1f, 1.0f, &th)) {
+        synth.params.comp_thresh.store(th, std::memory_order_relaxed);
+      }
+
+      float ra = synth.params.comp_ratio.load(std::memory_order_relaxed);
+      DrawText("RAT", 245, 604, 14, RAYWHITE);
+      if (ui_slider(UI_SLD_CRA, {280, 600, 120, 18}, 1.0f, 10.0f, &ra)) {
+        synth.params.comp_ratio.store(ra, std::memory_order_relaxed);
+      }
+
+      // gain-reduction meter (read-only — audio thread writes, we just draw)
+      const float gr = synth.comp_gr_hud.load(std::memory_order_relaxed);
+      DrawText("GR", 410, 604, 14, RAYWHITE);
+      DrawRectangle(435, 600, 180, 18, DARKGRAY);
+      DrawRectangle(435, 600, (int)(180.0f * (1.0f - gr)), 18, ORANGE);
+      DrawRectangleLines(435, 600, 180, 18, RAYWHITE);
     }
 
     EndDrawing();

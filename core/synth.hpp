@@ -14,6 +14,16 @@ constexpr int LOOP_MAX = SAMPLE_RATE * 30;
 constexpr int NUM_TRACKS = 4;
 constexpr int LOOP_FADE = SAMPLE_RATE / 100; // 10ms
 
+// got the length from freeverb's tuning.h
+// https://github.com/sinshu/freeverb/blob/main/Components/tuning.h
+constexpr int VERB_COMBS = 8;
+constexpr int VERB_APS = 4;
+constexpr int COMB_LEN[VERB_COMBS] = {1116, 1188, 1277, 1356,
+                                      1422, 1491, 1557, 1617};
+constexpr int COMB_MAX = 1617;
+constexpr int AP_LEN[] = {556, 441, 341, 225};
+constexpr int AP_MAX = 556;
+
 struct LoopCmd {
   bool clear;
   int track;
@@ -92,6 +102,12 @@ struct Params {
   std::atomic<bool> comp_on{false};
   std::atomic<float> comp_thresh{0.5f};
   std::atomic<float> comp_ratio{4.0f}; // 4:1
+
+  // reverb stuff
+  std::atomic<bool> reverb_on{false};
+  std::atomic<float> reverb_mix{0.3f};
+  std::atomic<float> reverb_size{0.84f};
+  std::atomic<float> reverb_damp{0.3f};
 
   std::atomic<float> master{0.6f};
 };
@@ -293,6 +309,13 @@ public:
     const float cra = params.comp_ratio.load(std::memory_order_relaxed);
     constexpr float COMP_ATT = 0.0045f;  // ~5ms reach
     constexpr float COMP_REL = 0.00023f; // ~100ms let-go
+
+    const bool verb_on_l = params.reverb_on.load(std::memory_order_relaxed);
+    const float verb_mix = params.reverb_mix.load(std::memory_order_relaxed);
+    const float verb_size =
+        std::min(0.98f, params.reverb_size.load(std::memory_order_relaxed));
+    const float verb_damp =
+        std::min(0.95f, params.reverb_damp.load(std::memory_order_relaxed));
 
     const float loop_lvl = this->loop_lvl.load(std::memory_order_relaxed);
 
@@ -518,6 +541,51 @@ public:
         sample += delay_mix * echo;
       }
 
+      if (verb_on_l) {
+        const float vin = sample * 0.2f;
+        float wet = 0.0f;
+
+        // 8 parallel lowpass-feedbakc combs
+        for (int cb = 0; cb < VERB_COMBS; ++cb) {
+          const float r_cout = comb_buf[cb][comb_pos[cb]];
+          wet += r_cout;
+
+          // one pole lowpass inside loop
+          comb_lp[cb] = r_cout * (1.0f - verb_damp) + comb_lp[cb] * verb_damp;
+          comb_buf[cb][comb_pos[cb]] = vin + verb_size * comb_lp[cb];
+
+          if (++comb_pos[cb] >= COMB_LEN[cb])
+            comb_pos[cb] = 0;
+        }
+
+        // 4 series allpass
+        for (int a = 0; a < VERB_APS; ++a) {
+          const float bufout = ap_buf[a][ap_pos[a]];
+          const float v = wet;
+
+          wet = bufout - v;
+          ap_buf[a][ap_pos[a]] = v + 0.5f * bufout;
+
+          if (++ap_pos[a] >= AP_LEN[a])
+            ap_pos[a] = 0;
+        }
+
+        // 8 feedback loops + damp filters
+        if (!std::isfinite(wet)) {
+          for (int cb = 0; cb < VERB_COMBS; ++cb) {
+            comb_lp[cb] = 0.0f;
+            for (int z = 0; z < COMB_MAX; ++z)
+              comb_buf[cb][z] = 0.0f;
+          }
+          for (int a = 0; a < VERB_APS; ++a)
+            for (int z = 0; z < AP_MAX; ++z)
+              ap_buf[a][z] = 0.0f;
+          wet = 0.0f;
+        }
+
+        sample += verb_mix * wet;
+      }
+
       if (beat_edge) {
         beat_edge = false; // Consume the beat edge here
 
@@ -722,6 +790,12 @@ private:
   float click_phase = 0.0f;
   float click_env = 0.0f;
   float click_freq = 880.0f;
+
+  float comb_buf[VERB_COMBS][COMB_MAX] = {};
+  float comb_lp[VERB_COMBS] = {};
+  int comb_pos[VERB_COMBS] = {};
+  float ap_buf[VERB_APS][AP_MAX] = {};
+  int ap_pos[VERB_APS] = {};
 
   uint32_t rng = 0x12345678;
   float noise_sample() {

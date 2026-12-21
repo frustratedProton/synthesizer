@@ -102,6 +102,11 @@ enum {
   UI_BTN_COMP,
   UI_SLD_CTH,
   UI_SLD_CRA,
+
+  UI_BTN_VERB,
+  UI_SLD_VMIX,
+  UI_SLD_VSIZE,
+  UI_SLD_VDAMP,
 };
 
 static bool ui_button(int id, Rectangle r, const char *label, bool active) {
@@ -186,7 +191,7 @@ int main() {
     held_note[k] = -1;
   }
 
-  InitWindow(720, 640, "SYNTH");
+  InitWindow(720, 680, "SYNTH");
   SetTargetFPS(60);
 
   InitAudioDevice();
@@ -716,6 +721,45 @@ int main() {
       DrawRectangle(435, 600, 180, 18, DARKGRAY);
       DrawRectangle(435, 600, (int)(180.0f * (1.0f - gr)), 18, ORANGE);
       DrawRectangleLines(435, 600, 180, 18, RAYWHITE);
+    }
+
+    // Reverb controls
+    {
+      const bool verb = synth.params.reverb_on.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_VERB, {10, 640, 70, 24}, "VERB", verb)) {
+        synth.params.reverb_on.store(!verb, std::memory_order_relaxed);
+      }
+
+      // MIX
+      float mix = synth.params.reverb_mix.load(std::memory_order_relaxed);
+      DrawText("MIX", 90, 644, 14, RAYWHITE);
+
+      if (ui_slider(UI_SLD_VMIX, {125, 640, 100, 18}, 0.0f, 1.0f, &mix)) {
+        synth.params.reverb_mix.store(mix, std::memory_order_relaxed);
+      }
+
+      DrawText(TextFormat("%.0f%%", mix * 100), 230, 644, 16, GREEN);
+
+      // SIZE
+      float size = synth.params.reverb_size.load(std::memory_order_relaxed);
+      DrawText("SIZE", 280, 644, 14, RAYWHITE);
+
+      if (ui_slider(UI_SLD_VSIZE, {320, 640, 100, 18}, 0.2f, 0.98f, &size)) {
+        synth.params.reverb_size.store(size, std::memory_order_relaxed);
+      }
+
+      DrawText(TextFormat("%.2f", size), 425, 644, 16, GREEN);
+
+      // DAMP
+      float damp = synth.params.reverb_damp.load(std::memory_order_relaxed);
+
+      DrawText("DAMP", 475, 644, 14, RAYWHITE);
+
+      if (ui_slider(UI_SLD_VDAMP, {520, 640, 100, 18}, 0.0f, 0.95f, &damp)) {
+        synth.params.reverb_damp.store(damp, std::memory_order_relaxed);
+      }
+
+      DrawText(TextFormat("%.2f", damp), 625, 644, 16, GREEN);
     }
 
     EndDrawing();

@@ -49,7 +49,7 @@ static void patch_step(char *name, int cap, int dir) {
 }
 
 constexpr int SAMPLE_SIZE = 32;
-constexpr int CHANNELS = 1; // mono audio
+constexpr int CHANNELS = 2; // stereo audio
 constexpr int BUFFER_SIZE = 256;
 
 struct KeyNote {

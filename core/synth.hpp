@@ -23,6 +23,7 @@ constexpr int COMB_LEN[VERB_COMBS] = {1116, 1188, 1277, 1356,
 constexpr int COMB_MAX = 1617;
 constexpr int AP_LEN[] = {556, 441, 341, 225};
 constexpr int AP_MAX = 556;
+constexpr int STEREO_SPREAD = 23;
 
 struct LoopCmd {
   bool clear;
@@ -153,8 +154,8 @@ public:
                                    -1, -1, -1, -1, -1, -1, -1, -1};
   std::atomic<int> seq_step_hud{0};
 
-  std::atomic<int> loop_state_hud{LOOP_EMPTY}; // audio thread writes, UI reads
-  std::atomic<float> loop_lvl{1.0f};           // add to Params if you prefer
+  std::atomic<int> loop_state_hud{LOOP_EMPTY}; 
+  std::atomic<float> loop_lvl{1.0f};         
   std::atomic<int> loop_pending_hud{-1};
   std::atomic<bool> track_mute[NUM_TRACKS]{};
   std::atomic<float> track_lvl[NUM_TRACKS]{1.0f, 1.0f, 1.0f, 1.0f};
@@ -233,9 +234,10 @@ public:
 
             const int snapped = std::min(LOOP_MAX, (int)(beats * spb + 0.5f));
 
-            // Silence the newly extended portion of the loop.
-            for (int z = loop_len; z < snapped; ++z)
+            for (int z = loop_len; z < snapped; ++z) {
               track_buf[rec_track][z] = 0.0f;
+              track_buf_r[rec_track][z] = 0.0f;
+            }
 
             loop_len = snapped;
           }
@@ -500,6 +502,9 @@ public:
         sample = ftl_low;
       }
 
+      float l = sample;
+      float r = sample;
+
       if (chorus_on) {
         const float clfo = sinf(chorus_phase);
         chorus_phase += 2 * PI_F * 0.8f / SAMPLE_RATE;
@@ -508,7 +513,7 @@ public:
           chorus_phase -= 2 * PI_F;
         }
 
-        chorus_buffer[chorus_width] = sample;
+        chorus_buffer[chorus_width] = l;
 
         // delay 15ms +/- 6ms
         const float delay = (0.015f + 0.006f * clfo) * SAMPLE_RATE;
@@ -525,7 +530,9 @@ public:
         const float wet =
             chorus_buffer[r0] * (1.0f - fr) + chorus_buffer[r1] * fr;
 
-        sample = sample + chorus_mix * wet;
+        l = l + chorus_mix * wet;
+        r = r - chorus_mix * wet;
+
         chorus_width = (chorus_width + 1) % CHORUS_LEN;
       }
 
@@ -536,21 +543,26 @@ public:
           rpos += DELAY_LEN;
 
         const float echo = delay_buffer[rpos];
-        delay_buffer[delay_write] = sample + delay_feedback * echo;
-        delay_write = (delay_write + 1) % DELAY_LEN;
-        sample += delay_mix * echo;
+        delay_buffer[delay_write] = l + delay_feedback * echo;
+        l += delay_mix * echo;
+
+        const float echo_r = delay_buffer_r[rpos];
+        delay_buffer_r[delay_write] = r + delay_feedback * echo_r;
+        r += delay_mix * echo_r;
+
+        delay_write = (delay_write + 1) % DELAY_LEN; // ONE index, two tapes
       }
 
       if (verb_on_l) {
-        const float vin = sample * 0.2f;
+        const float vin = l * 0.2f;
         float wet = 0.0f;
 
         // 8 parallel lowpass-feedbakc combs
         for (int cb = 0; cb < VERB_COMBS; ++cb) {
           const float r_cout = comb_buf[cb][comb_pos[cb]];
           wet += r_cout;
-
           // one pole lowpass inside loop
+
           comb_lp[cb] = r_cout * (1.0f - verb_damp) + comb_lp[cb] * verb_damp;
           comb_buf[cb][comb_pos[cb]] = vin + verb_size * comb_lp[cb];
 
@@ -583,11 +595,51 @@ public:
           wet = 0.0f;
         }
 
-        sample += verb_mix * wet;
+        l += verb_mix * wet;
+
+        const float vin_r = r * 0.2f;
+        float wet_r = 0.0f;
+
+        for (int cb = 0; cb < VERB_COMBS; ++cb) {
+          const float cout_r = comb_buf_r[cb][comb_pos_r[cb]];
+          wet_r += cout_r;
+
+          comb_lp_r[cb] =
+              cout_r * (1.0f - verb_damp) + comb_lp_r[cb] * verb_damp;
+          comb_buf_r[cb][comb_pos_r[cb]] = vin_r + verb_size * comb_lp_r[cb];
+
+          if (++comb_pos_r[cb] >= COMB_LEN[cb] + STEREO_SPREAD)
+            comb_pos_r[cb] = 0;
+        }
+
+        for (int a = 0; a < VERB_APS; ++a) {
+          const float bufout_r = ap_buf_r[a][ap_pos_r[a]];
+          const float v_r = wet_r;
+
+          wet_r = bufout_r - v_r;
+          ap_buf_r[a][ap_pos_r[a]] = v_r + 0.5f * bufout_r;
+
+          if (++ap_pos_r[a] >= AP_LEN[a] + STEREO_SPREAD)
+            ap_pos_r[a] = 0;
+        }
+
+        if (!std::isfinite(wet_r)) { 
+          for (int cb = 0; cb < VERB_COMBS; ++cb) {
+            comb_lp_r[cb] = 0.0f;
+            for (int z = 0; z < COMB_MAX + STEREO_SPREAD; ++z)
+              comb_buf_r[cb][z] = 0.0f;
+          }
+          for (int a = 0; a < VERB_APS; ++a)
+            for (int z = 0; z < AP_MAX + STEREO_SPREAD; ++z)
+              ap_buf_r[a][z] = 0.0f;
+          wet_r = 0.0f;
+        }
+
+        r += verb_mix * wet_r;
       }
 
       if (beat_edge) {
-        beat_edge = false; // Consume the beat edge here
+        beat_edge = false; 
 
         if (pending == LOOP_REC) {
           lstate = LOOP_REC;
@@ -598,8 +650,9 @@ public:
 
       if (lstate == LOOP_REC) {
 
-        // First recording: overwrite the target tape.
-        track_buf[rec_track][loop_pos++] = sample;
+        track_buf[rec_track][loop_pos] = l;
+        track_buf_r[rec_track][loop_pos] = r;
+        ++loop_pos;
 
         if (loop_pos >= LOOP_MAX) {
           loop_len = LOOP_MAX;
@@ -609,7 +662,8 @@ public:
         }
 
       } else if (loop_len > 0 && (lstate == LOOP_PLAY || lstate == LOOP_DUB)) {
-        float loop_out = 0.0f;
+        float loop_out_l = 0.0f;
+        float loop_out_r = 0.0f;
         const bool in_fade =
             (loop_len > 3 * LOOP_FADE) && (loop_pos >= loop_len - LOOP_FADE);
         float fa = 1.0f, fb = 0.0f;
@@ -628,24 +682,31 @@ public:
         for (int t = 0; t < NUM_TRACKS; ++t) {
           if (!track_virgin[t] &&
               !track_mute[t].load(std::memory_order_relaxed)) {
-            float s = track_buf[t][loop_pos];
+            float s_l = track_buf[t][loop_pos];
+            float s_r = track_buf_r[t][loop_pos];
 
-            if (in_fade) {
-              s = fa * s + fb * track_buf[t][head];
+            if (in_fade) { 
+              s_l = fa * s_l + fb * track_buf[t][head];
+              s_r = fa * s_r + fb * track_buf_r[t][head];
             }
 
-            loop_out += tlvl[t] * s;
+            loop_out_l += tlvl[t] * s_l;
+            loop_out_r += tlvl[t] * s_r;
           }
         }
 
         if (lstate == LOOP_DUB) {
-          if (dub_overwrite)
-            track_buf[rec_track][loop_pos] = sample;
-          else
-            track_buf[rec_track][loop_pos] += sample;
+          if (dub_overwrite) {
+            track_buf[rec_track][loop_pos] = l;
+            track_buf_r[rec_track][loop_pos] = r;
+          } else {
+            track_buf[rec_track][loop_pos] += l;
+            track_buf_r[rec_track][loop_pos] += r;
+          }
         }
 
-        sample += loop_lvl * loop_out;
+        l += loop_lvl * loop_out_l;
+        r += loop_lvl * loop_out_r;
         loop_pos = (loop_pos + 1) % loop_len;
 
         if (loop_pos == 0) {
@@ -706,7 +767,7 @@ public:
       comp_gain = 1.0f;
 
       if (comp_on_l) {
-        const float level = fabsf(sample);
+        const float level = std::max(fabsf(l), fabsf(r));
         const float k = (level > comp_env) ? COMP_ATT : COMP_REL;
         comp_env += (level - comp_env) * k;
 
@@ -715,11 +776,15 @@ public:
           comp_gain = (cth + over / cra) / comp_env;
         }
 
-        sample *= comp_gain;
+        l *= comp_gain;
+        r *= comp_gain;
       }
 
       if (metro_on && click_env > 0.0005f) {
-        sample += 0.4f * click_env * sinf(click_phase);
+        const float click = 0.4f * click_env * sinf(click_phase);
+        l += click;
+        r += click;
+
         click_phase += 2.0f * PI_F * click_freq / SAMPLE_RATE;
 
         if (click_phase >= 2.0f * PI_F) {
@@ -729,7 +794,8 @@ public:
         click_env *= 0.9990f;
       }
 
-      out[i] = master * sample;
+      out[2 * i] = master * l;
+      out[2 * i + 1] = master * r;
     }
 
     loop_state_hud.store(lstate, std::memory_order_relaxed);
@@ -752,6 +818,7 @@ private:
   SpscQueue<NoteEvent> queue_;
 
   float track_buf[NUM_TRACKS][LOOP_MAX] = {};
+  float track_buf_r[NUM_TRACKS][LOOP_MAX] = {};
 
   bool track_virgin[NUM_TRACKS] = {true, true, true, true};
 
@@ -796,6 +863,14 @@ private:
   int comb_pos[VERB_COMBS] = {};
   float ap_buf[VERB_APS][AP_MAX] = {};
   int ap_pos[VERB_APS] = {};
+
+  float delay_buffer_r[DELAY_LEN] = {};
+
+  float comb_buf_r[VERB_COMBS][COMB_MAX + STEREO_SPREAD] = {};
+  float comb_lp_r[VERB_COMBS] = {};
+  int comb_pos_r[VERB_COMBS] = {};
+  float ap_buf_r[VERB_APS][AP_MAX + STEREO_SPREAD] = {};
+  int ap_pos_r[VERB_APS] = {};
 
   uint32_t rng = 0x12345678;
   float noise_sample() {

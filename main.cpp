@@ -1,5 +1,7 @@
 #include "core/synth.hpp"
 #include "raylib.h"
+#include "ui.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -13,7 +15,7 @@ extern "C" __declspec(dllimport) short __stdcall GetAsyncKeyState(int vKey);
 static bool key_physically_down(int rl_key) {
   // raylib keycodes for letters/digits ARE the Windows VK codes (ASCII).
   // comma is the one exception in our table
-  const int vk = (rl_key == KEY_COMMA) ? 0xBC /*VK_OEM_COMMA*/ : rl_key;
+  const int vk = (rl_key == KEY_COMMA) ? 0xBC : rl_key;
   return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 #else
@@ -29,7 +31,6 @@ static void ensure_patch_dir() { _mkdir("patches"); }
 static void ensure_patch_dir() { mkdir("patches", 0755); }
 #endif
 
-// step to the prev/next .txt in patches/ (dir = -1 or +1)
 static void patch_step(char *name, int cap, int dir) {
   FilePathList fl = LoadDirectoryFilesEx("patches", ".txt", false);
   if (fl.count == 0) {
@@ -49,7 +50,7 @@ static void patch_step(char *name, int cap, int dir) {
 }
 
 constexpr int SAMPLE_SIZE = 32;
-constexpr int CHANNELS = 2; // stereo audio
+constexpr int CHANNELS = 2;
 constexpr int BUFFER_SIZE = 256;
 
 struct KeyNote {
@@ -110,17 +111,13 @@ static float exp_unmap(float s, float lo, float hi) {
 // Global synth shared between the main thread and audio callback
 static syn::Synth synth;
 
-// Audio callback (runs on the audio thread)
 static void audio_callback(void *buffer, unsigned int frames) {
   synth.process((float *)buffer, (int)frames);
 }
 
-static int ui_active = -1;
-
 enum {
   UI_BTN_METRO = 0,
   UI_SLD_BPM,
-
   UI_SLD_LOOP,
 
   UI_BTN_TRK_0,
@@ -160,164 +157,37 @@ enum {
 
   UI_BTN_SAVE,
   UI_BTN_LOAD,
-
   UI_TXT_NAME,
   UI_BTN_PREV,
   UI_BTN_NEXT,
+
+  UI_BTN_WAVE_0,
+  UI_BTN_WAVE_1,
+  UI_BTN_WAVE_2,
+  UI_BTN_BLEP,
+  UI_SLD_PW,
+  UI_SLD_SUB,
+  UI_SLD_NOISE,
+
+  UI_BTN_FILT,
+  UI_SLD_CUT,
+  UI_SLD_RES,
+  UI_SLD_ENVAMT,
+
+  UI_BTN_LFODEST,
+  UI_SLD_LFORATE,
+  UI_SLD_LFOAMT,
+
+  UI_BTN_CHOR,
+  UI_SLD_CHMIX,
+
+  UI_BTN_DELAY,
+  UI_SLD_DTIME,
+  UI_SLD_DFB,
+  UI_SLD_DMIX,
+
+  UI_SLD_MASTER,
 };
-
-static bool ui_button(int id, Rectangle r, const char *label, bool active) {
-  Vector2 mouse = GetMousePosition();
-  bool hovered = CheckCollisionPointRec(mouse, r);
-  bool clicked = false;
-
-  if (ui_active == -1 && hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-    ui_active = id;
-  }
-
-  if (ui_active == id && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
-    if (hovered)
-      clicked = true;
-
-    ui_active = -1;
-  }
-
-  Color bg = active ? DARKGREEN : DARKGRAY;
-
-  if (hovered)
-    bg = active ? GREEN : GRAY;
-
-  DrawRectangleRec(r, bg);
-  DrawRectangleLinesEx(r, 1, RAYWHITE);
-
-  int tw = MeasureText(label, 12);
-
-  DrawText(label, (int)(r.x + (r.width - tw) / 2),
-           (int)(r.y + (r.height - 12) / 2), 12, RAYWHITE);
-
-  return clicked;
-}
-
-static bool ui_slider(int id, Rectangle r, float min_val, float max_val,
-                      float *value) {
-  Vector2 mouse = GetMousePosition();
-  bool hovered = CheckCollisionPointRec(mouse, r);
-  bool changed = false;
-
-  if (ui_active == -1 && hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-    ui_active = id;
-  }
-
-  if (ui_active == id) {
-    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
-
-      float t = (mouse.x - r.x) / r.width;
-      t = std::clamp(t, 0.0f, 1.0f);
-
-      float new_value = min_val + t * (max_val - min_val);
-
-      if (new_value != *value) {
-        *value = new_value;
-        changed = true;
-      }
-
-    } else {
-      ui_active = -1;
-    }
-  }
-
-  DrawRectangleRec(r, DARKGRAY);
-  float t = (*value - min_val) / (max_val - min_val);
-  DrawRectangleRec({r.x, r.y, r.width * t, r.height}, GREEN);
-  DrawRectangleLinesEx(r, 1, RAYWHITE);
-
-  return changed;
-}
-
-struct Layout {
-  float x = 10.0f, y = 0.0f;
-  static constexpr float GAP = 10.0f;
-  static constexpr float ROW_H = 24.0f;
-  static constexpr float ROW_GAP = 8.0f;
-
-  void begin(float start_y) {
-    x = 10.0f;
-    y = start_y;
-  }
-
-  Rectangle item(float w, float h = ROW_H) {
-    Rectangle r = {x, y + (ROW_H - h) * 0.5f, w, h};
-    x += w + GAP;
-    return r;
-  }
-
-  void label(const char *s, Color c = RAYWHITE) {
-    DrawText(s, (int)x, (int)(y + (ROW_H - 14) * 0.5f), 14, c);
-    x += MeasureText(s, 14) + GAP;
-  }
-
-  void value(const char *s, Color c = GREEN, float w = 64.0f) {
-    DrawText(s, (int)x, (int)(y + (ROW_H - 14) * 0.5f), 14, c);
-    x += w;
-  }
-
-  void row() {
-    x = 10.0f;
-    y += ROW_H + ROW_GAP;
-  }
-
-  void section(const char *title) {
-    x = 10.0f;
-    y += 6.0f;
-    DrawLine(10, (int)y, 870, (int)y, DARKGRAY);
-    DrawText(title, 14, (int)y + 5, 12, GRAY);
-    y += 24.0f;
-  }
-};
-
-static int ui_focus = -1;
-
-static void ui_textbox(int id, Rectangle r, char *buf, int cap) {
-  Vector2 mouse = GetMousePosition();
-  const bool hovered = CheckCollisionPointRec(mouse, r);
-
-  if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-    if (hovered)
-      ui_focus = id;
-    else if (ui_focus == id)
-      ui_focus = -1;
-  }
-
-  const bool focused_box = (ui_focus == id);
-
-  if (focused_box) {
-    int c{};
-    while ((c = GetCharPressed()) != 0) {
-      const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                      (c >= '0' && c <= '9') || c == '-' || c == '_';
-      const int len = (int)strlen(buf);
-      if (ok && len < cap - 1) {
-        buf[len] = (char)c;
-        buf[len + 1] = 0;
-      }
-    }
-    if (IsKeyPressed(KEY_BACKSPACE)) {
-      const int len = (int)strlen(buf);
-      if (len > 0)
-        buf[len - 1] = 0;
-    }
-    if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE))
-      ui_focus = -1;
-  }
-
-  DrawRectangleRec(r, focused_box ? Color{40, 40, 60, 255} : DARKGRAY);
-  DrawRectangleLinesEx(r, 1, focused_box ? GREEN : RAYWHITE);
-  DrawText(buf, (int)r.x + 6, (int)(r.y + (r.height - 14) / 2), 14, RAYWHITE);
-
-  if (focused_box && ((int)(GetTime() * 2) & 1)) // blinking caret
-    DrawText("_", (int)(r.x + 8 + MeasureText(buf, 14)),
-             (int)(r.y + (r.height - 14) / 2), 14, GREEN);
-}
 
 static void save_patch(const char *path) {
   FILE *f = fopen(path, "w");
@@ -379,13 +249,13 @@ static void save_patch(const char *path) {
 static bool load_patch(const char *path) {
   FILE *f = fopen(path, "r");
   if (!f)
-    return false; // no file = no-op, never a crash
+    return false;
 
   char key[64];
   int ver = 0;
   if (fscanf(f, "%63s %d", key, &ver) != 2 || strcmp(key, "SYNTHPATCH") != 0) {
     fclose(f);
-    return false; // not our file
+    return false;
   }
 
   auto &p = synth.params;
@@ -465,7 +335,6 @@ static bool load_patch(const char *path) {
       if (s >= 0 && s < 16)
         synth.seq_note[s].store(iv, std::memory_order_relaxed);
     }
-    // unknown key: silently skipped — future patches load in old builds
   }
 
   fclose(f);
@@ -500,7 +369,6 @@ int main() {
   bool seq_edit = false;
   int seq_cursor = 0;
 
-  // values are from older envelope defaults
   float att_t = exp_unmap(0.0045f, 0.001f, 2.0f);
   float dec_t = exp_unmap(0.045f, 0.010f, 3.0f);
   float sus_v = 0.6f;
@@ -508,11 +376,10 @@ int main() {
 
   int held_note[NUM_KEYS];
 
-  for (int k = 0; k < NUM_KEYS; ++k) {
+  for (int k = 0; k < NUM_KEYS; ++k)
     held_note[k] = -1;
-  }
 
-  InitWindow(880, 900, "SYNTH");
+  InitWindow(880, 820, "SYNTH");
   SetTargetFPS(60);
 
   InitAudioDevice();
@@ -522,7 +389,6 @@ int main() {
 
   // Register audio callback
   SetAudioStreamCallback(stream, audio_callback);
-
   PlayAudioStream(stream);
 
   while (!WindowShouldClose()) {
@@ -533,17 +399,17 @@ int main() {
       if (IsKeyPressed(KEY_F7) || IsKeyPressed(KEY_TAB))
         synth.params.wave = (synth.params.wave + 1) % 3;
       if (IsKeyPressed(KEY_KP_1))
-        synth.params.wave = 0; // sine
+        synth.params.wave = 0;
       if (IsKeyPressed(KEY_KP_2))
-        synth.params.wave = 1; // saw
+        synth.params.wave = 1;
       if (IsKeyPressed(KEY_KP_3))
-        synth.params.wave = 2; // square
+        synth.params.wave = 2;
 
       // pwm stuff
       if (IsKeyDown(KEY_LEFT))
-        synth.params.pulse_width -= 0.3f * GetFrameTime();
+        synth.params.pulse_width -= 0.3f * dt;
       if (IsKeyDown(KEY_RIGHT))
-        synth.params.pulse_width += 0.3f * GetFrameTime();
+        synth.params.pulse_width += 0.3f * dt;
       if (synth.params.pulse_width < 0.05f)
         synth.params.pulse_width = 0.05f;
       if (synth.params.pulse_width > 0.95f)
@@ -562,118 +428,88 @@ int main() {
         synth.params.cutoff =
             synth.params.cutoff.load(std::memory_order_relaxed) *
             exp2f(-1.5f * dt);
-
       if (IsKeyDown(KEY_EQUAL))
         synth.params.cutoff =
             synth.params.cutoff.load(std::memory_order_relaxed) *
             exp2f(1.5f * dt);
-
       if (synth.params.cutoff < 40.0f)
         synth.params.cutoff = 40.0f;
-
       if (synth.params.cutoff > 9000.0f)
         synth.params.cutoff = 9000.0f;
 
       // resonance: F9 down, F10 up
       if (IsKeyDown(KEY_F9))
-        synth.params.q += 1.0f * GetFrameTime();
-
+        synth.params.q += 1.0f * dt;
       if (IsKeyDown(KEY_F10))
-        synth.params.q -= 1.0f * GetFrameTime();
-
+        synth.params.q -= 1.0f * dt;
       if (synth.params.q < 0.05f)
         synth.params.q = 0.05f;
-
       if (synth.params.q > 1.6f)
         synth.params.q = 1.6f;
 
       if (IsKeyPressed(KEY_F))
         synth.params.filter_on = !synth.params.filter_on;
 
-      if (IsKeyPressed(KEY_L)) {
+      if (IsKeyPressed(KEY_L))
         synth.params.lfo_dest = (synth.params.lfo_dest + 1) % 3;
-      }
-      if (IsKeyDown(KEY_RIGHT_BRACKET)) {
+      if (IsKeyDown(KEY_RIGHT_BRACKET))
         synth.params.lfo_amt += 0.5f * dt;
-      }
-      if (IsKeyDown(KEY_LEFT_BRACKET)) {
+      if (IsKeyDown(KEY_LEFT_BRACKET))
         synth.params.lfo_amt -= 0.5f * dt;
-      }
       if (synth.params.lfo_amt < 0.0f)
         synth.params.lfo_amt = 0.0f;
-
       if (synth.params.lfo_amt > 1.0f)
         synth.params.lfo_amt = 1.0f;
 
       // sub stuff
       if (IsKeyDown(KEY_F1))
         synth.params.sub_lvl -= 0.5f * dt;
-
       if (IsKeyDown(KEY_F2))
         synth.params.sub_lvl += 0.5f * dt;
-
       if (IsKeyDown(KEY_F3))
         synth.params.noise_lvl -= 0.5f * dt;
-
       if (IsKeyDown(KEY_F4))
         synth.params.noise_lvl += 0.5f * dt;
-
       if (synth.params.sub_lvl < 0.0f)
         synth.params.sub_lvl = 0.0f;
-
       if (synth.params.sub_lvl > 1.0f)
         synth.params.sub_lvl = 1.0f;
-
       if (synth.params.noise_lvl < 0.0f)
         synth.params.noise_lvl = 0.0f;
-
       if (synth.params.noise_lvl > 1.0f)
         synth.params.noise_lvl = 1.0f;
 
       // chorus stuff
       if (IsKeyPressed(KEY_SLASH))
         synth.params.chorus_on = !synth.params.chorus_on;
-
       if (IsKeyDown(KEY_F5))
         synth.params.chorus_mix -= 0.5f * dt;
-
       if (IsKeyDown(KEY_F6))
         synth.params.chorus_mix += 0.5f * dt;
-
       if (synth.params.chorus_mix < 0.0f)
         synth.params.chorus_mix = 0.0f;
-
       if (synth.params.chorus_mix > 1.0f)
         synth.params.chorus_mix = 1.0f;
 
       // delay stuff
       if (IsKeyPressed(KEY_PERIOD))
         synth.params.delay_on = !synth.params.delay_on;
-
-      // F11 / F12: delay time
       if (IsKeyDown(KEY_KP_4))
         synth.params.delay_time -= 0.5f * dt;
-
       if (IsKeyDown(KEY_KP_5))
         synth.params.delay_time += 0.5f * dt;
-
-      // Clamp delay time
       if (synth.params.delay_time < 0.05f)
         synth.params.delay_time = 0.05f;
-
       if (synth.params.delay_time > 1.9f)
         synth.params.delay_time = 1.9f;
 
       // ; / ': feedback
       if (IsKeyDown(KEY_SEMICOLON))
         synth.params.delay_feedback -= 0.5f * dt;
-
       if (IsKeyDown(KEY_APOSTROPHE))
         synth.params.delay_feedback += 0.5f * dt;
-
       if (synth.params.delay_feedback < 0.0f)
         synth.params.delay_feedback = 0.0f;
-
       if (synth.params.delay_feedback > 0.95f)
         synth.params.delay_feedback = 0.95f;
 
@@ -681,34 +517,25 @@ int main() {
       if (IsKeyPressed(KEY_K))
         synth.params.metro_on = !synth.params.metro_on;
 
-      // bpm up down
+      // bpm up/down
       if (IsKeyDown(KEY_O))
         synth.params.bpm -= 30.0f * dt;
-
       if (IsKeyDown(KEY_P))
         synth.params.bpm += 30.0f * dt;
-
-      // Clamp BPM: 40–240
       if (synth.params.bpm < 40.0f)
         synth.params.bpm = 40.0f;
-
       if (synth.params.bpm > 240.0f)
         synth.params.bpm = 240.0f;
 
-      // 0 = select next track
-      if (IsKeyPressed(KEY_ZERO)) {
+      if (IsKeyPressed(KEY_ZERO))
         sel = (sel + 1) % syn::NUM_TRACKS;
-      }
 
-      // 9 = mute/unmute selected track
       if (IsKeyPressed(KEY_NINE)) {
         const bool muted =
             synth.track_mute[sel].load(std::memory_order_relaxed);
-
         synth.track_mute[sel].store(!muted, std::memory_order_relaxed);
       }
 
-      // SPACE = toggle selected track
       if (IsKeyPressed(KEY_SPACE)) {
         if (seq_edit) {
           synth.seq_note[seq_cursor].store(-1, std::memory_order_relaxed);
@@ -718,20 +545,15 @@ int main() {
         }
       }
 
-      // A = clear selected track
       if (IsKeyPressed(KEY_A))
         synth.loop_clear(sel);
 
-      // 4 = sequencer run/stop
-      if (IsKeyPressed(KEY_FOUR)) {
+      if (IsKeyPressed(KEY_FOUR))
         synth.seq_on.store(!synth.seq_on.load(std::memory_order_relaxed),
                            std::memory_order_relaxed);
-      }
 
-      // 8 = sequencer edit mode
-      if (IsKeyPressed(KEY_EIGHT)) {
+      if (IsKeyPressed(KEY_EIGHT))
         seq_edit = !seq_edit;
-      }
     }
 
     const bool focused = IsWindowFocused();
@@ -748,164 +570,50 @@ int main() {
         // record note into sequencer while editing
         if (seq_edit) {
           synth.seq_note[seq_cursor].store(note, std::memory_order_relaxed);
-
           seq_cursor = (seq_cursor + 1) % 16;
         }
       }
 
-      if (!down && held_note[k] >= 0) { // my own falling edge
+      if (!down && held_note[k] >= 0) {
         synth.note_off(held_note[k]);
         held_note[k] = -1;
       }
     }
 
-    // Waveform/HUD snapshots
-    const int wave = synth.params.wave.load(std::memory_order_relaxed);
-    const bool blep = synth.params.blep.load(std::memory_order_relaxed);
-
-    const float pw = synth.params.pulse_width.load(std::memory_order_relaxed);
-    const float lfo_amt = synth.params.lfo_amt.load(std::memory_order_relaxed);
-    const int lfo_dest = synth.params.lfo_dest.load(std::memory_order_relaxed);
-
-    const float sub_lvl = synth.params.sub_lvl.load(std::memory_order_relaxed);
-    const float noise_lvl =
-        synth.params.noise_lvl.load(std::memory_order_relaxed);
-
-    const bool chorus_on =
-        synth.params.chorus_on.load(std::memory_order_relaxed);
-    const float chorus_mix =
-        synth.params.chorus_mix.load(std::memory_order_relaxed);
-
-    const float cutoff = synth.params.cutoff.load(std::memory_order_relaxed);
-    const float q = synth.params.q.load(std::memory_order_relaxed);
-
-    const bool delay_on = synth.params.delay_on.load(std::memory_order_relaxed);
-    const float delay_time =
-        synth.params.delay_time.load(std::memory_order_relaxed);
-    const float delay_feedback =
-        synth.params.delay_feedback.load(std::memory_order_relaxed);
-
-    const float bpm = synth.params.bpm.load(std::memory_order_relaxed);
-    const bool metro_on = synth.params.metro_on.load(std::memory_order_relaxed);
     const int ls = synth.loop_state_hud.load(std::memory_order_relaxed);
     const int lp = synth.loop_pending_hud.load(std::memory_order_relaxed);
-
-    int track_status[syn::NUM_TRACKS];
-
-    for (int t = 0; t < syn::NUM_TRACKS; ++t) {
-      track_status[t] = synth.track_hud[t].load(std::memory_order_relaxed);
-    }
+    const int playhead = synth.seq_step_hud.load(std::memory_order_relaxed);
+    const bool seq_running = synth.seq_on.load(std::memory_order_relaxed);
 
     char track_strip[64] = "TRK: ";
     int offset = 5;
 
     for (int t = 0; t < syn::NUM_TRACKS; ++t) {
-
-      const char symbol = track_status[t] == 0   ? '.'
-                          : track_status[t] == 1 ? '#'
-                          : track_status[t] == 2 ? 'M'
-                                                 : 'R';
+      const int st = synth.track_hud[t].load(std::memory_order_relaxed);
+      const char symbol = st == 0 ? '.' : st == 1 ? '#' : st == 2 ? 'M' : 'R';
 
       offset +=
           snprintf(track_strip + offset, sizeof(track_strip) - offset, "%s%c%s",
                    t == sel ? "[" : " ", symbol, t == sel ? "]" : " ");
     }
 
-    BeginDrawing();
-    ClearBackground(BLACK);
-
-    // Waveform
-    if (wave == 0) {
-      DrawText("1: Sine", 20, 20, 20, RAYWHITE);
-    }
-
-    if (wave == 1) {
-      DrawText("2: Saw", 20, 20, 20, RAYWHITE);
-    }
-
-    if (wave == 2) {
-
-      DrawText("3: Square", 20, 20, 20, RAYWHITE);
-
-      DrawText(TextFormat("PW: %.0f%% (LEFT/RIGHT)", pw * 100), 20, 45, 20,
-               RAYWHITE);
-    }
-
-    // Octave
-    DrawText(TextFormat("OCT: %+d (UP/DOWN)", octave), 20, 70, 20, GRAY);
-
-    // BLEP
-    DrawText(blep ? "BLEP: ON (F8)" : "BLEP: OFF (F8)", 20, 95, 20, GRAY);
-
-    // LFO
-    DrawText(TextFormat("LFO->%s amt %.0f%% (L, [ ])",
-                        lfo_dest == 0   ? "PITCH"
-                        : lfo_dest == 1 ? "CUTOFF"
-                                        : "PW",
-                        lfo_amt * 100),
-             20, 120, 20, GRAY);
-
-    // Sub + noise
-    DrawText(TextFormat("SUB %.0f%% (F1/F2)   NOISE %.0f%% (F3/F4)",
-                        sub_lvl * 100, noise_lvl * 100),
-             20, 145, 20, GRAY);
-
-    // Chorus
-    DrawText(TextFormat("CHORUS: %s  MIX: %.0f%% (F5/F6)",
-                        chorus_on ? "ON" : "OFF", chorus_mix * 100),
-             20, 170, 20, chorus_on ? GREEN : GRAY);
-
-    // Cutoff
-    DrawText(TextFormat("CUTOFF: %.0f Hz (- / =)", cutoff), 20, 195, 18,
-             RAYWHITE);
-
-    // Resonance
-    const float res_percent = (1.6f - q) / 1.55f * 100.0f;
-
-    DrawText(TextFormat("RESONANCE: %.0f%% (F9/F10)", res_percent), 20, 220, 18,
-             RAYWHITE);
-
-    DrawText(TextFormat("DELAY: %s  %.0fms  FB %.0f%% (. KP4/KP5 ;/')",
-                        delay_on ? "ON" : "OFF", delay_time * 1000.0f,
-                        delay_feedback * 100.0f),
-             20, 245, 18, delay_on ? GREEN : GRAY);
-
-    DrawText(TextFormat("METRO: %s  %d BPM (K, O/P)", metro_on ? "ON" : "OFF",
-                        (int)(bpm + 0.5f)),
-             20, 270, 18, metro_on ? GREEN : GRAY);
-
-    // Sequencer HUD
     char seq_strip[96] = "SEQ: ";
     int seq_offset = 5;
 
-    const int playhead = synth.seq_step_hud.load(std::memory_order_relaxed);
-
-    const bool seq_running = synth.seq_on.load(std::memory_order_relaxed);
-
     for (int s = 0; s < 16; ++s) {
       const int note = synth.seq_note[s].load(std::memory_order_relaxed);
-
       char symbol = (note >= 0) ? '#' : '.';
 
-      // Playhead takes priority over note/rest symbol
       if (s == playhead)
         symbol = '*';
 
-      if (seq_edit && s == seq_cursor) {
+      if (seq_edit && s == seq_cursor)
         seq_offset += snprintf(seq_strip + seq_offset,
                                sizeof(seq_strip) - seq_offset, "[%c]", symbol);
-      } else {
+      else
         seq_offset += snprintf(seq_strip + seq_offset,
                                sizeof(seq_strip) - seq_offset, "%c", symbol);
-      }
     }
-
-    DrawText(TextFormat("%s  %s  %s (4=RUN 8=EDIT)", seq_strip,
-                        seq_running ? "RUN" : "STOP",
-                        seq_edit ? "EDIT" : "PLAY"),
-             20, 295, 18, seq_running ? GREEN : RAYWHITE);
-
-    DrawText(track_strip, 20, 320, 18, RAYWHITE);
 
     const char *loop_text =
         lp == syn::LOOP_REC ? "LOOP: REC QUEUED (on the beat)"
@@ -924,276 +632,315 @@ int main() {
                              : ls == syn::LOOP_DUB  ? ORANGE
                                                     : GRAY;
 
-    DrawText(loop_text, 20, 335, 18, loop_color);
+    BeginDrawing();
+    ClearBackground(BLACK);
+
+    DrawText(TextFormat("OCT %+d (UP/DOWN)", octave), 10, 14, 18, GRAY);
+    DrawText(TextFormat("%s  %s %s (4=RUN 8=EDIT)", seq_strip,
+                        seq_running ? "RUN" : "STOP",
+                        seq_edit ? "EDIT" : "PLAY"),
+             200, 14, 18, seq_running ? GREEN : RAYWHITE);
+
+    DrawText(track_strip, 10, 40, 18, RAYWHITE);
+    DrawText(loop_text, 200, 40, 18, loop_color);
 
     Layout L;
-    L.begin(360);
+    L.begin(66);
+
+    L.section("VOICE");
+    {
+      const int wv = synth.params.wave.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_WAVE_0, L.item(60), "SINE", wv == 0))
+        synth.params.wave.store(0, std::memory_order_relaxed);
+      if (ui_button(UI_BTN_WAVE_1, L.item(60), "SAW", wv == 1))
+        synth.params.wave.store(1, std::memory_order_relaxed);
+      if (ui_button(UI_BTN_WAVE_2, L.item(60), "SQR", wv == 2))
+        synth.params.wave.store(2, std::memory_order_relaxed);
+
+      const bool bl = synth.params.blep.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_BLEP, L.item(60), "BLEP", bl))
+        synth.params.blep.store(!bl, std::memory_order_relaxed);
+
+      float pw = synth.params.pulse_width.load(std::memory_order_relaxed);
+      L.label("PW");
+      if (ui_slider(UI_SLD_PW, L.item(110, 18), 0.05f, 0.95f, &pw))
+        synth.params.pulse_width.store(pw, std::memory_order_relaxed);
+      L.value(TextFormat("%.0f%%", pw * 100), GREEN, 45);
+    }
+    L.row();
+    {
+      float sub = synth.params.sub_lvl.load(std::memory_order_relaxed);
+      L.label("SUB");
+      if (ui_slider(UI_SLD_SUB, L.item(140, 18), 0.0f, 1.0f, &sub))
+        synth.params.sub_lvl.store(sub, std::memory_order_relaxed);
+      L.value(TextFormat("%.0f%%", sub * 100), GREEN, 48);
+
+      float noi = synth.params.noise_lvl.load(std::memory_order_relaxed);
+      L.label("NOISE");
+      if (ui_slider(UI_SLD_NOISE, L.item(140, 18), 0.0f, 1.0f, &noi))
+        synth.params.noise_lvl.store(noi, std::memory_order_relaxed);
+      L.value(TextFormat("%.0f%%", noi * 100), GREEN, 48);
+    }
+    L.row();
+
+    L.section("FILTER");
+    {
+      const bool fo = synth.params.filter_on.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_FILT, L.item(60), "FILT", fo))
+        synth.params.filter_on.store(!fo, std::memory_order_relaxed);
+
+      const float cut = synth.params.cutoff.load(std::memory_order_relaxed);
+      float ct = exp_unmap(cut, 40.0f, 9000.0f);
+      L.label("CUT");
+      if (ui_slider(UI_SLD_CUT, L.item(160, 18), 0.0f, 1.0f, &ct))
+        synth.params.cutoff.store(exp_map(ct, 40.0f, 9000.0f),
+                                  std::memory_order_relaxed);
+      L.value(TextFormat("%.0fHz", exp_map(ct, 40.0f, 9000.0f)), GREEN, 62);
+
+      const float qv = synth.params.q.load(std::memory_order_relaxed);
+      float res = (1.6f - qv) / 1.55f;
+      L.label("RES");
+      if (ui_slider(UI_SLD_RES, L.item(110, 18), 0.0f, 1.0f, &res))
+        synth.params.q.store(1.6f - 1.55f * res, std::memory_order_relaxed);
+      L.value(TextFormat("%.0f%%", res * 100), GREEN, 45);
+
+      float ea = synth.params.env_amount.load(std::memory_order_relaxed);
+      L.label("ENV");
+      if (ui_slider(UI_SLD_ENVAMT, L.item(110, 18), 0.0f, 6000.0f, &ea))
+        synth.params.env_amount.store(ea, std::memory_order_relaxed);
+      L.value(TextFormat("%.0f", ea), GREEN, 45);
+    }
+    L.row();
+
+    L.section("LFO");
+    {
+      const int ld = synth.params.lfo_dest.load(std::memory_order_relaxed);
+      const char *dn = ld == 0 ? "PITCH" : ld == 1 ? "CUTOFF" : "PW";
+      if (ui_button(UI_BTN_LFODEST, L.item(110), TextFormat("LFO>%s", dn),
+                    true))
+        synth.params.lfo_dest.store((ld + 1) % 3, std::memory_order_relaxed);
+
+      const float lr = synth.params.lfo_rate.load(std::memory_order_relaxed);
+      float lt = exp_unmap(lr, 0.1f, 20.0f);
+      L.label("RATE");
+      if (ui_slider(UI_SLD_LFORATE, L.item(140, 18), 0.0f, 1.0f, &lt))
+        synth.params.lfo_rate.store(exp_map(lt, 0.1f, 20.0f),
+                                    std::memory_order_relaxed);
+      L.value(TextFormat("%.2fHz", exp_map(lt, 0.1f, 20.0f)), GREEN, 62);
+
+      float la = synth.params.lfo_amt.load(std::memory_order_relaxed);
+      L.label("AMT");
+      if (ui_slider(UI_SLD_LFOAMT, L.item(140, 18), 0.0f, 1.0f, &la))
+        synth.params.lfo_amt.store(la, std::memory_order_relaxed);
+      L.value(TextFormat("%.0f%%", la * 100), GREEN, 45);
+    }
+    L.row();
 
     L.section("TRANSPORT");
-
     {
       const bool metro = synth.params.metro_on.load(std::memory_order_relaxed);
-
-      if (ui_button(UI_BTN_METRO, L.item(80), "METRO", metro)) {
+      if (ui_button(UI_BTN_METRO, L.item(80), "METRO", metro))
         synth.params.metro_on.store(!metro, std::memory_order_relaxed);
-      }
 
       float bpm_value = synth.params.bpm.load(std::memory_order_relaxed);
-
       L.label("BPM");
-
-      if (ui_slider(UI_SLD_BPM, L.item(150, 18), 40.0f, 240.0f, &bpm_value)) {
+      if (ui_slider(UI_SLD_BPM, L.item(130, 18), 40.0f, 240.0f, &bpm_value))
         synth.params.bpm.store(bpm_value, std::memory_order_relaxed);
-      }
-
-      L.value(TextFormat("%.0f", bpm_value), GREEN, 45);
-
-      L.label("LOOP");
+      L.value(TextFormat("%.0f", bpm_value), GREEN, 42);
 
       float loop_value = synth.loop_lvl.load(std::memory_order_relaxed);
-
-      if (ui_slider(UI_SLD_LOOP, L.item(150, 18), 0.0f, 1.0f, &loop_value)) {
+      L.label("LOOP");
+      if (ui_slider(UI_SLD_LOOP, L.item(130, 18), 0.0f, 1.0f, &loop_value))
         synth.loop_lvl.store(loop_value, std::memory_order_relaxed);
-      }
-
       L.value(TextFormat("%.0f%%", loop_value * 100), GREEN, 48);
-    }
 
+      const bool running = synth.seq_on.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_SEQ_RUN, L.item(90), "SEQ RUN", running))
+        synth.seq_on.store(!running, std::memory_order_relaxed);
+
+      if (ui_button(UI_BTN_SEQ_EDIT, L.item(90), "SEQ EDIT", seq_edit))
+        seq_edit = !seq_edit;
+    }
     L.row();
 
     L.section("TRACKS");
 
-    // Track selection row
     for (int t = 0; t < syn::NUM_TRACKS; ++t) {
-
-      const bool selected = sel == t;
-
       if (ui_button(UI_BTN_TRK_0 + t, L.item(200), TextFormat("TRK %d", t + 1),
-                    selected)) {
+                    sel == t))
         sel = t;
-      }
     }
-
     L.row();
 
-    // Mute row
     for (int t = 0; t < syn::NUM_TRACKS; ++t) {
-
       const bool muted = synth.track_mute[t].load(std::memory_order_relaxed);
-
-      if (ui_button(UI_BTN_MUTE_0 + t, L.item(200), "MUTE", muted)) {
+      if (ui_button(UI_BTN_MUTE_0 + t, L.item(200), "MUTE", muted))
         synth.track_mute[t].store(!muted, std::memory_order_relaxed);
-      }
     }
-
     L.row();
 
-    // Level faders row
     for (int t = 0; t < syn::NUM_TRACKS; ++t) {
-
       float lvl = synth.track_lvl[t].load(std::memory_order_relaxed);
-
-      if (ui_slider(UI_SLD_LVL_0 + t, L.item(200, 18), 0.0f, 1.5f, &lvl)) {
+      if (ui_slider(UI_SLD_LVL_0 + t, L.item(200, 18), 0.0f, 1.5f, &lvl))
         synth.track_lvl[t].store(lvl, std::memory_order_relaxed);
-      }
     }
-
-    L.row();
-
-    L.section("SEQ");
-
-    {
-      const bool running = synth.seq_on.load(std::memory_order_relaxed);
-
-      if (ui_button(UI_BTN_SEQ_RUN, L.item(110), "SEQ RUN", running)) {
-        synth.seq_on.store(!running, std::memory_order_relaxed);
-      }
-
-      if (ui_button(UI_BTN_SEQ_EDIT, L.item(110), "SEQ EDIT", seq_edit)) {
-        seq_edit = !seq_edit;
-      }
-    }
-
     L.row();
 
     L.section("FX");
-
-    // DIST + DRIVE
     {
       const bool dist = synth.params.dist_on.load(std::memory_order_relaxed);
-
-      if (ui_button(UI_BTN_DIST, L.item(70), "DIST", dist)) {
+      if (ui_button(UI_BTN_DIST, L.item(70), "DIST", dist))
         synth.params.dist_on.store(!dist, std::memory_order_relaxed);
-      }
 
       float drive = synth.params.drive.load(std::memory_order_relaxed);
-
       L.label("DRIVE");
-
-      if (ui_slider(UI_SLD_DRIVE, L.item(160, 18), 1.0f, 8.0f, &drive)) {
+      if (ui_slider(UI_SLD_DRIVE, L.item(140, 18), 1.0f, 8.0f, &drive))
         synth.params.drive.store(drive, std::memory_order_relaxed);
-      }
+      L.value(TextFormat("%.2f", drive), GREEN, 48);
 
-      L.value(TextFormat("%.2f", drive), GREEN, 50);
+      const bool ch = synth.params.chorus_on.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_CHOR, L.item(70), "CHOR", ch))
+        synth.params.chorus_on.store(!ch, std::memory_order_relaxed);
+
+      float cm = synth.params.chorus_mix.load(std::memory_order_relaxed);
+      L.label("MIX");
+      if (ui_slider(UI_SLD_CHMIX, L.item(120, 18), 0.0f, 1.0f, &cm))
+        synth.params.chorus_mix.store(cm, std::memory_order_relaxed);
+      L.value(TextFormat("%.0f%%", cm * 100), GREEN, 45);
     }
-
     L.row();
+    {
+      const bool dl = synth.params.delay_on.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_DELAY, L.item(70), "DELAY", dl))
+        synth.params.delay_on.store(!dl, std::memory_order_relaxed);
 
-    // COMPRESSOR
+      float dtm = synth.params.delay_time.load(std::memory_order_relaxed);
+      L.label("TIME");
+      if (ui_slider(UI_SLD_DTIME, L.item(120, 18), 0.05f, 1.9f, &dtm))
+        synth.params.delay_time.store(dtm, std::memory_order_relaxed);
+      L.value(TextFormat("%.0fms", dtm * 1000), GREEN, 58);
+
+      float dfb = synth.params.delay_feedback.load(std::memory_order_relaxed);
+      L.label("FB");
+      if (ui_slider(UI_SLD_DFB, L.item(110, 18), 0.0f, 0.95f, &dfb))
+        synth.params.delay_feedback.store(dfb, std::memory_order_relaxed);
+      L.value(TextFormat("%.0f%%", dfb * 100), GREEN, 45);
+
+      float dmx = synth.params.delay_mix.load(std::memory_order_relaxed);
+      L.label("MIX");
+      if (ui_slider(UI_SLD_DMIX, L.item(110, 18), 0.0f, 1.0f, &dmx))
+        synth.params.delay_mix.store(dmx, std::memory_order_relaxed);
+      L.value(TextFormat("%.0f%%", dmx * 100), GREEN, 45);
+    }
+    L.row();
     {
       const bool comp = synth.params.comp_on.load(std::memory_order_relaxed);
-
-      if (ui_button(UI_BTN_COMP, L.item(70), "COMP", comp)) {
+      if (ui_button(UI_BTN_COMP, L.item(70), "COMP", comp))
         synth.params.comp_on.store(!comp, std::memory_order_relaxed);
-      }
 
       float th = synth.params.comp_thresh.load(std::memory_order_relaxed);
-
       L.label("TH");
-
-      if (ui_slider(UI_SLD_CTH, L.item(120, 18), 0.1f, 1.0f, &th)) {
+      if (ui_slider(UI_SLD_CTH, L.item(120, 18), 0.1f, 1.0f, &th))
         synth.params.comp_thresh.store(th, std::memory_order_relaxed);
-      }
 
       float ra = synth.params.comp_ratio.load(std::memory_order_relaxed);
-
       L.label("RAT");
-
-      if (ui_slider(UI_SLD_CRA, L.item(120, 18), 1.0f, 10.0f, &ra)) {
+      if (ui_slider(UI_SLD_CRA, L.item(120, 18), 1.0f, 10.0f, &ra))
         synth.params.comp_ratio.store(ra, std::memory_order_relaxed);
-      }
 
       const float gr = synth.comp_gr_hud.load(std::memory_order_relaxed);
-
       L.label("GR");
-
       Rectangle m = L.item(180, 18);
-
       DrawRectangleRec(m, DARKGRAY);
-
       DrawRectangle((int)m.x, (int)m.y, (int)(m.width * (1.0f - gr)),
                     (int)m.height, ORANGE);
-
       DrawRectangleLinesEx(m, 1, RAYWHITE);
     }
-
     L.row();
-
-    // REVERB
     {
       const bool verb = synth.params.reverb_on.load(std::memory_order_relaxed);
-
-      if (ui_button(UI_BTN_VERB, L.item(70), "VERB", verb)) {
+      if (ui_button(UI_BTN_VERB, L.item(70), "VERB", verb))
         synth.params.reverb_on.store(!verb, std::memory_order_relaxed);
-      }
 
       float mix = synth.params.reverb_mix.load(std::memory_order_relaxed);
-
       L.label("MIX");
-
-      if (ui_slider(UI_SLD_VMIX, L.item(100, 18), 0.0f, 1.0f, &mix)) {
+      if (ui_slider(UI_SLD_VMIX, L.item(100, 18), 0.0f, 1.0f, &mix))
         synth.params.reverb_mix.store(mix, std::memory_order_relaxed);
-      }
-
       L.value(TextFormat("%.0f%%", mix * 100), GREEN, 45);
 
       float size = synth.params.reverb_size.load(std::memory_order_relaxed);
-
       L.label("SIZE");
-
-      if (ui_slider(UI_SLD_VSIZE, L.item(100, 18), 0.2f, 0.98f, &size)) {
+      if (ui_slider(UI_SLD_VSIZE, L.item(100, 18), 0.2f, 0.98f, &size))
         synth.params.reverb_size.store(size, std::memory_order_relaxed);
-      }
-
       L.value(TextFormat("%.2f", size), GREEN, 45);
 
       float damp = synth.params.reverb_damp.load(std::memory_order_relaxed);
-
       L.label("DAMP");
-
-      if (ui_slider(UI_SLD_VDAMP, L.item(100, 18), 0.0f, 0.95f, &damp)) {
+      if (ui_slider(UI_SLD_VDAMP, L.item(100, 18), 0.0f, 0.95f, &damp))
         synth.params.reverb_damp.store(damp, std::memory_order_relaxed);
-      }
-
       L.value(TextFormat("%.2f", damp), GREEN, 45);
     }
-
     L.row();
 
     L.section("ENVELOPE");
-
     {
-      // ATTACK
       L.label("ATT");
-
-      if (ui_slider(UI_SLD_ATT, L.item(90, 18), 0.0f, 1.0f, &att_t)) {
+      if (ui_slider(UI_SLD_ATT, L.item(90, 18), 0.0f, 1.0f, &att_t))
         synth.params.attack_k.store(time_to_k(exp_map(att_t, 0.001f, 2.0f)),
                                     std::memory_order_relaxed);
-      }
+      L.value(TextFormat("%.0fms", exp_map(att_t, 0.001f, 2.0f) * 1000), GREEN,
+              58);
 
-      const float as = exp_map(att_t, 0.001f, 2.0f);
-
-      L.value(TextFormat("%.0fms", as * 1000), GREEN, 58);
-
-      // DECAY
       L.label("DEC");
-
-      if (ui_slider(UI_SLD_DEC, L.item(90, 18), 0.0f, 1.0f, &dec_t)) {
+      if (ui_slider(UI_SLD_DEC, L.item(90, 18), 0.0f, 1.0f, &dec_t))
         synth.params.decay_k.store(time_to_k(exp_map(dec_t, 0.010f, 3.0f)),
                                    std::memory_order_relaxed);
-      }
+      L.value(TextFormat("%.0fms", exp_map(dec_t, 0.010f, 3.0f) * 1000), GREEN,
+              58);
 
-      const float ds = exp_map(dec_t, 0.010f, 3.0f);
-
-      L.value(TextFormat("%.0fms", ds * 1000), GREEN, 58);
-
-      // SUSTAIN
       L.label("SUS");
-
-      if (ui_slider(UI_SLD_SUS, L.item(70, 18), 0.0f, 1.0f, &sus_v)) {
+      if (ui_slider(UI_SLD_SUS, L.item(70, 18), 0.0f, 1.0f, &sus_v))
         synth.params.sustain.store(sus_v, std::memory_order_relaxed);
-      }
-
       L.value(TextFormat("%.0f%%", sus_v * 100), GREEN, 58);
 
-      // RELEASE
       L.label("REL");
-
-      if (ui_slider(UI_SLD_REL, L.item(90, 18), 0.0f, 1.0f, &rel_t)) {
+      if (ui_slider(UI_SLD_REL, L.item(90, 18), 0.0f, 1.0f, &rel_t))
         synth.params.release_k.store(time_to_k(exp_map(rel_t, 0.010f, 5.0f)),
                                      std::memory_order_relaxed);
-      }
-
-      const float rs = exp_map(rel_t, 0.010f, 5.0f);
-
-      L.value(TextFormat("%.0fms", rs * 1000), GREEN, 58);
+      L.value(TextFormat("%.0fms", exp_map(rel_t, 0.010f, 5.0f) * 1000), GREEN,
+              58);
     }
-
     L.row();
 
     L.section("PATCH");
     {
-      ui_textbox(UI_TXT_NAME, L.item(200), patch_name, sizeof(patch_name));
+      float mst = synth.params.master.load(std::memory_order_relaxed);
+      L.label("VOL");
+      if (ui_slider(UI_SLD_MASTER, L.item(110, 18), 0.0f, 1.0f, &mst))
+        synth.params.master.store(mst, std::memory_order_relaxed);
+      L.value(TextFormat("%.0f%%", mst * 100), GREEN, 48);
 
-      if (ui_button(UI_BTN_SAVE, L.item(80), "SAVE", false)) {
-        if (patch_name[0] != 0) { // empty name = no-op
+      ui_textbox(UI_TXT_NAME, L.item(170), patch_name, sizeof(patch_name));
+
+      if (ui_button(UI_BTN_SAVE, L.item(70), "SAVE", false)) {
+        if (patch_name[0] != 0) {
           ensure_patch_dir();
           save_patch(TextFormat("patches/%s.txt", patch_name));
         }
       }
 
-      if (ui_button(UI_BTN_LOAD, L.item(80), "LOAD", false)) {
+      if (ui_button(UI_BTN_LOAD, L.item(70), "LOAD", false)) {
         if (load_patch(TextFormat("patches/%s.txt", patch_name)))
           reseed_adsr(att_t, dec_t, sus_v, rel_t);
       }
 
-      if (ui_button(UI_BTN_PREV, L.item(50), "<", false)) {
+      if (ui_button(UI_BTN_PREV, L.item(40), "<", false)) {
         patch_step(patch_name, sizeof(patch_name), -1);
         if (load_patch(TextFormat("patches/%s.txt", patch_name)))
           reseed_adsr(att_t, dec_t, sus_v, rel_t);
       }
 
-      if (ui_button(UI_BTN_NEXT, L.item(50), ">", false)) {
+      if (ui_button(UI_BTN_NEXT, L.item(40), ">", false)) {
         patch_step(patch_name, sizeof(patch_name), +1);
         if (load_patch(TextFormat("patches/%s.txt", patch_name)))
           reseed_adsr(att_t, dec_t, sus_v, rel_t);

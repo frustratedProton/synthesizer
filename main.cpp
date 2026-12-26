@@ -8,18 +8,14 @@
 #include <cstdio>
 #include <cstring>
 
-// physical key truth (Windows): bypasses the lossy message pipeline
 #ifdef _WIN32
 extern "C" __declspec(dllimport) short __stdcall GetAsyncKeyState(int vKey);
 
 static bool key_physically_down(int rl_key) {
-  // raylib keycodes for letters/digits ARE the Windows VK codes (ASCII).
-  // comma is the one exception in our table
   const int vk = (rl_key == KEY_COMMA) ? 0xBC : rl_key;
   return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 #else
-// non-Windows fallback
 static bool key_physically_down(int rl_key) { return IsKeyDown(rl_key); }
 #endif
 
@@ -59,35 +55,13 @@ struct KeyNote {
 };
 
 constexpr KeyNote KEYS[] = {
-    // lower octave
-    {KEY_Z, 0},
-    {KEY_S, 1},
-    {KEY_X, 2},
-    {KEY_D, 3},
-    {KEY_C, 4},
-    {KEY_V, 5},
-    {KEY_G, 6},
-    {KEY_B, 7},
-    {KEY_H, 8},
-    {KEY_N, 9},
-    {KEY_J, 10},
-    {KEY_M, 11},
-    {KEY_COMMA, 12},
-
-    // upper octave
-    {KEY_Q, 12},
-    {KEY_TWO, 13},
-    {KEY_W, 14},
-    {KEY_THREE, 15},
-    {KEY_E, 16},
-    {KEY_R, 17},
-    {KEY_FIVE, 18},
-    {KEY_T, 19},
-    {KEY_SIX, 20},
-    {KEY_Y, 21},
-    {KEY_SEVEN, 22},
-    {KEY_U, 23},
-    {KEY_I, 24},
+    {KEY_Z, 0},      {KEY_S, 1},    {KEY_X, 2},    {KEY_D, 3},
+    {KEY_C, 4},      {KEY_V, 5},    {KEY_G, 6},    {KEY_B, 7},
+    {KEY_H, 8},      {KEY_N, 9},    {KEY_J, 10},   {KEY_M, 11},
+    {KEY_COMMA, 12}, {KEY_Q, 12},   {KEY_TWO, 13}, {KEY_W, 14},
+    {KEY_THREE, 15}, {KEY_E, 16},   {KEY_R, 17},   {KEY_FIVE, 18},
+    {KEY_T, 19},     {KEY_SIX, 20}, {KEY_Y, 21},   {KEY_SEVEN, 22},
+    {KEY_U, 23},     {KEY_I, 24},
 };
 
 constexpr int NUM_KEYS = sizeof(KEYS) / sizeof(KEYS[0]);
@@ -108,7 +82,6 @@ static float exp_unmap(float s, float lo, float hi) {
   return logf(s / lo) / logf(hi / lo);
 }
 
-// Global synth shared between the main thread and audio callback
 static syn::Synth synth;
 
 static void audio_callback(void *buffer, unsigned int frames) {
@@ -137,6 +110,11 @@ enum {
   UI_SLD_LVL_1,
   UI_SLD_LVL_2,
   UI_SLD_LVL_3,
+
+  UI_SLD_PAN_0,
+  UI_SLD_PAN_1,
+  UI_SLD_PAN_2,
+  UI_SLD_PAN_3,
 
   UI_BTN_DIST,
   UI_SLD_DRIVE,
@@ -185,6 +163,7 @@ enum {
   UI_SLD_DTIME,
   UI_SLD_DFB,
   UI_SLD_DMIX,
+  UI_BTN_PONG,
 
   UI_SLD_MASTER,
 };
@@ -223,6 +202,8 @@ static void save_patch(const char *path) {
   fprintf(f, "delay_feedback %.6g\n",
           p.delay_feedback.load(std::memory_order_relaxed));
   fprintf(f, "delay_mix %.6g\n", p.delay_mix.load(std::memory_order_relaxed));
+  fprintf(f, "delay_pingpong %d\n",
+          (int)p.delay_pingpong.load(std::memory_order_relaxed));
   fprintf(f, "bpm %.6g\n", p.bpm.load(std::memory_order_relaxed));
   fprintf(f, "dist_on %d\n", (int)p.dist_on.load(std::memory_order_relaxed));
   fprintf(f, "drive %.6g\n", p.drive.load(std::memory_order_relaxed));
@@ -308,6 +289,8 @@ static bool load_patch(const char *path) {
       p.delay_feedback.store(v, std::memory_order_relaxed);
     else if (!strcmp(key, "delay_mix"))
       p.delay_mix.store(v, std::memory_order_relaxed);
+    else if (!strcmp(key, "delay_pingpong"))
+      p.delay_pingpong.store(iv != 0, std::memory_order_relaxed);
     else if (!strcmp(key, "bpm"))
       p.bpm.store(v, std::memory_order_relaxed);
     else if (!strcmp(key, "dist_on"))
@@ -365,7 +348,6 @@ int main() {
   int octave = 0;
   int sel = 0;
 
-  // sequence ui stuff
   bool seq_edit = false;
   int seq_cursor = 0;
 
@@ -379,7 +361,7 @@ int main() {
   for (int k = 0; k < NUM_KEYS; ++k)
     held_note[k] = -1;
 
-  InitWindow(880, 820, "SYNTH");
+  InitWindow(880, 854, "SYNTH");
   SetTargetFPS(60);
 
   InitAudioDevice();
@@ -387,7 +369,6 @@ int main() {
 
   AudioStream stream = LoadAudioStream(syn::SAMPLE_RATE, SAMPLE_SIZE, CHANNELS);
 
-  // Register audio callback
   SetAudioStreamCallback(stream, audio_callback);
   PlayAudioStream(stream);
 
@@ -405,7 +386,6 @@ int main() {
       if (IsKeyPressed(KEY_KP_3))
         synth.params.wave = 2;
 
-      // pwm stuff
       if (IsKeyDown(KEY_LEFT))
         synth.params.pulse_width -= 0.3f * dt;
       if (IsKeyDown(KEY_RIGHT))
@@ -423,7 +403,6 @@ int main() {
       if (IsKeyPressed(KEY_F8))
         synth.params.blep = !synth.params.blep;
 
-      // cutoff: - down, = up
       if (IsKeyDown(KEY_MINUS))
         synth.params.cutoff =
             synth.params.cutoff.load(std::memory_order_relaxed) *
@@ -437,7 +416,6 @@ int main() {
       if (synth.params.cutoff > 9000.0f)
         synth.params.cutoff = 9000.0f;
 
-      // resonance: F9 down, F10 up
       if (IsKeyDown(KEY_F9))
         synth.params.q += 1.0f * dt;
       if (IsKeyDown(KEY_F10))
@@ -461,7 +439,6 @@ int main() {
       if (synth.params.lfo_amt > 1.0f)
         synth.params.lfo_amt = 1.0f;
 
-      // sub stuff
       if (IsKeyDown(KEY_F1))
         synth.params.sub_lvl -= 0.5f * dt;
       if (IsKeyDown(KEY_F2))
@@ -479,7 +456,6 @@ int main() {
       if (synth.params.noise_lvl > 1.0f)
         synth.params.noise_lvl = 1.0f;
 
-      // chorus stuff
       if (IsKeyPressed(KEY_SLASH))
         synth.params.chorus_on = !synth.params.chorus_on;
       if (IsKeyDown(KEY_F5))
@@ -491,7 +467,6 @@ int main() {
       if (synth.params.chorus_mix > 1.0f)
         synth.params.chorus_mix = 1.0f;
 
-      // delay stuff
       if (IsKeyPressed(KEY_PERIOD))
         synth.params.delay_on = !synth.params.delay_on;
       if (IsKeyDown(KEY_KP_4))
@@ -503,7 +478,6 @@ int main() {
       if (synth.params.delay_time > 1.9f)
         synth.params.delay_time = 1.9f;
 
-      // ; / ': feedback
       if (IsKeyDown(KEY_SEMICOLON))
         synth.params.delay_feedback -= 0.5f * dt;
       if (IsKeyDown(KEY_APOSTROPHE))
@@ -513,11 +487,9 @@ int main() {
       if (synth.params.delay_feedback > 0.95f)
         synth.params.delay_feedback = 0.95f;
 
-      // metronome stuff
       if (IsKeyPressed(KEY_K))
         synth.params.metro_on = !synth.params.metro_on;
 
-      // bpm up/down
       if (IsKeyDown(KEY_O))
         synth.params.bpm -= 30.0f * dt;
       if (IsKeyDown(KEY_P))
@@ -561,13 +533,12 @@ int main() {
     for (int k = 0; k < NUM_KEYS; ++k) {
       const bool down = focused && !typing && key_physically_down(KEYS[k].key);
 
-      if (down && held_note[k] < 0) { // my own rising edge
+      if (down && held_note[k] < 0) {
         const int note = 60 + KEYS[k].semitone + 12 * octave;
 
         held_note[k] = note;
         synth.note_on(note);
 
-        // record note into sequencer while editing
         if (seq_edit) {
           synth.seq_note[seq_cursor].store(note, std::memory_order_relaxed);
           seq_cursor = (seq_cursor + 1) % 16;
@@ -781,8 +752,18 @@ int main() {
 
     for (int t = 0; t < syn::NUM_TRACKS; ++t) {
       float lvl = synth.track_lvl[t].load(std::memory_order_relaxed);
+
       if (ui_slider(UI_SLD_LVL_0 + t, L.item(200, 18), 0.0f, 1.5f, &lvl))
         synth.track_lvl[t].store(lvl, std::memory_order_relaxed);
+    }
+    L.row();
+
+    // TRACK PAN
+    for (int t = 0; t < syn::NUM_TRACKS; ++t) {
+      float pan = synth.track_pan[t].load(std::memory_order_relaxed);
+
+      if (ui_slider(UI_SLD_PAN_0 + t, L.item(200, 18), 0.0f, 1.0f, &pan))
+        synth.track_pan[t].store(pan, std::memory_order_relaxed);
     }
     L.row();
 
@@ -831,6 +812,12 @@ int main() {
       if (ui_slider(UI_SLD_DMIX, L.item(110, 18), 0.0f, 1.0f, &dmx))
         synth.params.delay_mix.store(dmx, std::memory_order_relaxed);
       L.value(TextFormat("%.0f%%", dmx * 100), GREEN, 45);
+
+      const bool pg =
+          synth.params.delay_pingpong.load(std::memory_order_relaxed);
+
+      if (ui_button(UI_BTN_PONG, L.item(70), "PONG", pg))
+        synth.params.delay_pingpong.store(!pg, std::memory_order_relaxed);
     }
     L.row();
     {

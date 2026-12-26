@@ -90,6 +90,7 @@ struct Params {
   std::atomic<float> delay_time{0.35f};
   std::atomic<float> delay_feedback{0.45f};
   std::atomic<float> delay_mix{0.5f};
+  std::atomic<bool> delay_pingpong{false};
 
   // metronome stuff
   std::atomic<bool> metro_on{false};
@@ -154,11 +155,12 @@ public:
                                    -1, -1, -1, -1, -1, -1, -1, -1};
   std::atomic<int> seq_step_hud{0};
 
-  std::atomic<int> loop_state_hud{LOOP_EMPTY}; 
-  std::atomic<float> loop_lvl{1.0f};         
+  std::atomic<int> loop_state_hud{LOOP_EMPTY}; // audio thread writes, UI reads
+  std::atomic<float> loop_lvl{1.0f};           // add to Params if you prefer
   std::atomic<int> loop_pending_hud{-1};
   std::atomic<bool> track_mute[NUM_TRACKS]{};
   std::atomic<float> track_lvl[NUM_TRACKS]{1.0f, 1.0f, 1.0f, 1.0f};
+  std::atomic<float> track_pan[NUM_TRACKS]{0.5f, 0.5f, 0.5f, 0.5f};
   std::atomic<int> track_hud[NUM_TRACKS]{};
   std::atomic<float> comp_gr_hud{1.0f};
 
@@ -234,6 +236,7 @@ public:
 
             const int snapped = std::min(LOOP_MAX, (int)(beats * spb + 0.5f));
 
+            // Silence the newly extended portion of the loop.
             for (int z = loop_len; z < snapped; ++z) {
               track_buf[rec_track][z] = 0.0f;
               track_buf_r[rec_track][z] = 0.0f;
@@ -301,6 +304,8 @@ public:
     const float delay_feedback =
         std::min(0.95f, params.delay_feedback.load(std::memory_order_relaxed));
     const float delay_mix = params.delay_mix.load(std::memory_order_relaxed);
+    // haha d(p)ong
+    const bool dpong = params.delay_pingpong.load(std::memory_order_relaxed);
 
     const bool dist_on = params.dist_on.load(std::memory_order_relaxed);
     const float drive = params.drive.load(std::memory_order_relaxed);
@@ -329,8 +334,17 @@ public:
     float comp_gain = 1.0f;
 
     float tlvl[NUM_TRACKS];
-    for (int t = 0; t < NUM_TRACKS; ++t)
+    float tgl[NUM_TRACKS];
+    float tgr[NUM_TRACKS];
+
+    for (int t = 0; t < NUM_TRACKS; ++t) {
       tlvl[t] = track_lvl[t].load(std::memory_order_relaxed);
+
+      const float p = track_pan[t].load(std::memory_order_relaxed);
+
+      tgl[t] = tlvl[t] * std::min(1.0f, 2.0f * (1.0f - p));
+      tgr[t] = tlvl[t] * std::min(1.0f, 2.0f * p);
+    }
 
     for (int i = 0; i < frames; ++i) {
       const float lfo = sinf(lfo_phase); // shared lfo
@@ -543,11 +557,19 @@ public:
           rpos += DELAY_LEN;
 
         const float echo = delay_buffer[rpos];
-        delay_buffer[delay_write] = l + delay_feedback * echo;
-        l += delay_mix * echo;
-
         const float echo_r = delay_buffer_r[rpos];
-        delay_buffer_r[delay_write] = r + delay_feedback * echo_r;
+
+        if (dpong) {
+          const float din = 0.5f * (l + r);
+
+          delay_buffer[delay_write] = din + delay_feedback * echo_r;
+          delay_buffer_r[delay_write] = delay_feedback * echo;
+        } else {
+          delay_buffer[delay_write] = l + delay_feedback * echo;
+          delay_buffer_r[delay_write] = r + delay_feedback * echo_r;
+        }
+
+        l += delay_mix * echo;
         r += delay_mix * echo_r;
 
         delay_write = (delay_write + 1) % DELAY_LEN; // ONE index, two tapes
@@ -556,8 +578,8 @@ public:
       if (verb_on_l) {
         const float vin = l * 0.2f;
         float wet = 0.0f;
-
         // 8 parallel lowpass-feedbakc combs
+
         for (int cb = 0; cb < VERB_COMBS; ++cb) {
           const float r_cout = comb_buf[cb][comb_pos[cb]];
           wet += r_cout;
@@ -569,8 +591,8 @@ public:
           if (++comb_pos[cb] >= COMB_LEN[cb])
             comb_pos[cb] = 0;
         }
-
         // 4 series allpass
+
         for (int a = 0; a < VERB_APS; ++a) {
           const float bufout = ap_buf[a][ap_pos[a]];
           const float v = wet;
@@ -581,8 +603,8 @@ public:
           if (++ap_pos[a] >= AP_LEN[a])
             ap_pos[a] = 0;
         }
-
         // 8 feedback loops + damp filters
+
         if (!std::isfinite(wet)) {
           for (int cb = 0; cb < VERB_COMBS; ++cb) {
             comb_lp[cb] = 0.0f;
@@ -597,6 +619,7 @@ public:
 
         l += verb_mix * wet;
 
+        // ---- right engine: own state, same lengths (ST-4 adds +23) ----
         const float vin_r = r * 0.2f;
         float wet_r = 0.0f;
 
@@ -623,7 +646,7 @@ public:
             ap_pos_r[a] = 0;
         }
 
-        if (!std::isfinite(wet_r)) { 
+        if (!std::isfinite(wet_r)) { // right airbag zeroes RIGHT arrays only
           for (int cb = 0; cb < VERB_COMBS; ++cb) {
             comb_lp_r[cb] = 0.0f;
             for (int z = 0; z < COMB_MAX + STEREO_SPREAD; ++z)
@@ -639,7 +662,7 @@ public:
       }
 
       if (beat_edge) {
-        beat_edge = false; 
+        beat_edge = false; // Consume the beat edge here
 
         if (pending == LOOP_REC) {
           lstate = LOOP_REC;
@@ -650,6 +673,7 @@ public:
 
       if (lstate == LOOP_REC) {
 
+        // First recording: overwrite the target tape.
         track_buf[rec_track][loop_pos] = l;
         track_buf_r[rec_track][loop_pos] = r;
         ++loop_pos;
@@ -685,13 +709,13 @@ public:
             float s_l = track_buf[t][loop_pos];
             float s_r = track_buf_r[t][loop_pos];
 
-            if (in_fade) { 
+            if (in_fade) { // same fa/fb both sides: the seam must not pan
               s_l = fa * s_l + fb * track_buf[t][head];
               s_r = fa * s_r + fb * track_buf_r[t][head];
             }
 
-            loop_out_l += tlvl[t] * s_l;
-            loop_out_r += tlvl[t] * s_r;
+            loop_out_l += tgl[t] * s_l;
+            loop_out_r += tgr[t] * s_r;
           }
         }
 
@@ -767,7 +791,7 @@ public:
       comp_gain = 1.0f;
 
       if (comp_on_l) {
-        const float level = std::max(fabsf(l), fabsf(r));
+        const float level = std::max(fabsf(l), fabsf(r)); // linked detector
         const float k = (level > comp_env) ? COMP_ATT : COMP_REL;
         comp_env += (level - comp_env) * k;
 
@@ -783,7 +807,7 @@ public:
       if (metro_on && click_env > 0.0005f) {
         const float click = 0.4f * click_env * sinf(click_phase);
         l += click;
-        r += click;
+        r += click; // click sits dead center
 
         click_phase += 2.0f * PI_F * click_freq / SAMPLE_RATE;
 
@@ -864,6 +888,7 @@ private:
   float ap_buf[VERB_APS][AP_MAX] = {};
   int ap_pos[VERB_APS] = {};
 
+  // ST-2: right-channel duplicate state (decorrelated in ST-3/ST-4)
   float delay_buffer_r[DELAY_LEN] = {};
 
   float comb_buf_r[VERB_COMBS][COMB_MAX + STEREO_SPREAD] = {};

@@ -1,4 +1,5 @@
 #include "core/synth.hpp"
+#include "patch_io.hpp"
 #include "raylib.h"
 #include "ui.hpp"
 
@@ -6,7 +7,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 
 #ifdef _WIN32
 extern "C" __declspec(dllimport) short __stdcall GetAsyncKeyState(int vKey);
@@ -19,31 +19,7 @@ static bool key_physically_down(int rl_key) {
 static bool key_physically_down(int rl_key) { return IsKeyDown(rl_key); }
 #endif
 
-#ifdef _WIN32
-#include <direct.h>
-static void ensure_patch_dir() { _mkdir("patches"); }
-#else
-#include <sys/stat.h>
-static void ensure_patch_dir() { mkdir("patches", 0755); }
-#endif
-
-static void patch_step(char *name, int cap, int dir) {
-  FilePathList fl = LoadDirectoryFilesEx("patches", ".txt", false);
-  if (fl.count == 0) {
-    UnloadDirectoryFiles(fl);
-    return;
-  }
-  int cur = -1;
-  for (unsigned int i = 0; i < fl.count; ++i) {
-    if (strcmp(GetFileNameWithoutExt(fl.paths[i]), name) == 0) {
-      cur = (int)i;
-      break;
-    }
-  }
-  const int next = (cur < 0) ? 0 : (cur + (int)fl.count + dir) % (int)fl.count;
-  snprintf(name, cap, "%s", GetFileNameWithoutExt(fl.paths[next]));
-  UnloadDirectoryFiles(fl);
-}
+static syn::Synth synth;
 
 constexpr int SAMPLE_SIZE = 32;
 constexpr int CHANNELS = 2;
@@ -82,8 +58,6 @@ static float exp_unmap(float s, float lo, float hi) {
   return logf(s / lo) / logf(hi / lo);
 }
 
-static syn::Synth synth;
-
 static void audio_callback(void *buffer, unsigned int frames) {
   synth.process((float *)buffer, (int)frames);
 }
@@ -105,6 +79,12 @@ enum {
 
   UI_BTN_SEQ_RUN,
   UI_BTN_SEQ_EDIT,
+  UI_SLD_GATE,
+
+  UI_BTN_ARP,
+  UI_BTN_ARPMODE,
+  UI_BTN_ARPOCT,
+  UI_BTN_ARPDIV,
 
   UI_SLD_LVL_0,
   UI_SLD_LVL_1,
@@ -168,162 +148,6 @@ enum {
   UI_SLD_MASTER,
 };
 
-static void save_patch(const char *path) {
-  FILE *f = fopen(path, "w");
-  if (!f)
-    return;
-
-  fprintf(f, "SYNTHPATCH 1\n");
-
-  auto &p = synth.params;
-  fprintf(f, "wave %d\n", p.wave.load(std::memory_order_relaxed));
-  fprintf(f, "blep %d\n", (int)p.blep.load(std::memory_order_relaxed));
-  fprintf(f, "pulse_width %.6g\n",
-          p.pulse_width.load(std::memory_order_relaxed));
-  fprintf(f, "attack_k %.6g\n", p.attack_k.load(std::memory_order_relaxed));
-  fprintf(f, "decay_k %.6g\n", p.decay_k.load(std::memory_order_relaxed));
-  fprintf(f, "sustain %.6g\n", p.sustain.load(std::memory_order_relaxed));
-  fprintf(f, "release_k %.6g\n", p.release_k.load(std::memory_order_relaxed));
-  fprintf(f, "cutoff %.6g\n", p.cutoff.load(std::memory_order_relaxed));
-  fprintf(f, "q %.6g\n", p.q.load(std::memory_order_relaxed));
-  fprintf(f, "filter_on %d\n",
-          (int)p.filter_on.load(std::memory_order_relaxed));
-  fprintf(f, "env_amount %.6g\n", p.env_amount.load(std::memory_order_relaxed));
-  fprintf(f, "lfo_rate %.6g\n", p.lfo_rate.load(std::memory_order_relaxed));
-  fprintf(f, "lfo_amt %.6g\n", p.lfo_amt.load(std::memory_order_relaxed));
-  fprintf(f, "lfo_dest %d\n", p.lfo_dest.load(std::memory_order_relaxed));
-  fprintf(f, "sub_lvl %.6g\n", p.sub_lvl.load(std::memory_order_relaxed));
-  fprintf(f, "noise_lvl %.6g\n", p.noise_lvl.load(std::memory_order_relaxed));
-  fprintf(f, "chorus_on %d\n",
-          (int)p.chorus_on.load(std::memory_order_relaxed));
-  fprintf(f, "chorus_mix %.6g\n", p.chorus_mix.load(std::memory_order_relaxed));
-  fprintf(f, "delay_on %d\n", (int)p.delay_on.load(std::memory_order_relaxed));
-  fprintf(f, "delay_time %.6g\n", p.delay_time.load(std::memory_order_relaxed));
-  fprintf(f, "delay_feedback %.6g\n",
-          p.delay_feedback.load(std::memory_order_relaxed));
-  fprintf(f, "delay_mix %.6g\n", p.delay_mix.load(std::memory_order_relaxed));
-  fprintf(f, "delay_pingpong %d\n",
-          (int)p.delay_pingpong.load(std::memory_order_relaxed));
-  fprintf(f, "bpm %.6g\n", p.bpm.load(std::memory_order_relaxed));
-  fprintf(f, "dist_on %d\n", (int)p.dist_on.load(std::memory_order_relaxed));
-  fprintf(f, "drive %.6g\n", p.drive.load(std::memory_order_relaxed));
-  fprintf(f, "comp_on %d\n", (int)p.comp_on.load(std::memory_order_relaxed));
-  fprintf(f, "comp_thresh %.6g\n",
-          p.comp_thresh.load(std::memory_order_relaxed));
-  fprintf(f, "comp_ratio %.6g\n", p.comp_ratio.load(std::memory_order_relaxed));
-  fprintf(f, "reverb_on %d\n",
-          (int)p.reverb_on.load(std::memory_order_relaxed));
-  fprintf(f, "reverb_mix %.6g\n", p.reverb_mix.load(std::memory_order_relaxed));
-  fprintf(f, "reverb_size %.6g\n",
-          p.reverb_size.load(std::memory_order_relaxed));
-  fprintf(f, "reverb_damp %.6g\n",
-          p.reverb_damp.load(std::memory_order_relaxed));
-  fprintf(f, "master %.6g\n", p.master.load(std::memory_order_relaxed));
-
-  for (int s = 0; s < 16; ++s)
-    fprintf(f, "seq%d %d\n", s,
-            synth.seq_note[s].load(std::memory_order_relaxed));
-
-  fclose(f);
-}
-
-static bool load_patch(const char *path) {
-  FILE *f = fopen(path, "r");
-  if (!f)
-    return false;
-
-  char key[64];
-  int ver = 0;
-  if (fscanf(f, "%63s %d", key, &ver) != 2 || strcmp(key, "SYNTHPATCH") != 0) {
-    fclose(f);
-    return false;
-  }
-
-  auto &p = synth.params;
-  float v;
-
-  while (fscanf(f, "%63s %f", key, &v) == 2) {
-    const int iv = (int)v;
-
-    if (!strcmp(key, "wave"))
-      p.wave.store(iv, std::memory_order_relaxed);
-    else if (!strcmp(key, "blep"))
-      p.blep.store(iv != 0, std::memory_order_relaxed);
-    else if (!strcmp(key, "pulse_width"))
-      p.pulse_width.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "attack_k"))
-      p.attack_k.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "decay_k"))
-      p.decay_k.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "sustain"))
-      p.sustain.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "release_k"))
-      p.release_k.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "cutoff"))
-      p.cutoff.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "q"))
-      p.q.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "filter_on"))
-      p.filter_on.store(iv != 0, std::memory_order_relaxed);
-    else if (!strcmp(key, "env_amount"))
-      p.env_amount.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "lfo_rate"))
-      p.lfo_rate.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "lfo_amt"))
-      p.lfo_amt.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "lfo_dest"))
-      p.lfo_dest.store(iv, std::memory_order_relaxed);
-    else if (!strcmp(key, "sub_lvl"))
-      p.sub_lvl.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "noise_lvl"))
-      p.noise_lvl.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "chorus_on"))
-      p.chorus_on.store(iv != 0, std::memory_order_relaxed);
-    else if (!strcmp(key, "chorus_mix"))
-      p.chorus_mix.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "delay_on"))
-      p.delay_on.store(iv != 0, std::memory_order_relaxed);
-    else if (!strcmp(key, "delay_time"))
-      p.delay_time.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "delay_feedback"))
-      p.delay_feedback.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "delay_mix"))
-      p.delay_mix.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "delay_pingpong"))
-      p.delay_pingpong.store(iv != 0, std::memory_order_relaxed);
-    else if (!strcmp(key, "bpm"))
-      p.bpm.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "dist_on"))
-      p.dist_on.store(iv != 0, std::memory_order_relaxed);
-    else if (!strcmp(key, "drive"))
-      p.drive.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "comp_on"))
-      p.comp_on.store(iv != 0, std::memory_order_relaxed);
-    else if (!strcmp(key, "comp_thresh"))
-      p.comp_thresh.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "comp_ratio"))
-      p.comp_ratio.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "reverb_on"))
-      p.reverb_on.store(iv != 0, std::memory_order_relaxed);
-    else if (!strcmp(key, "reverb_mix"))
-      p.reverb_mix.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "reverb_size"))
-      p.reverb_size.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "reverb_damp"))
-      p.reverb_damp.store(v, std::memory_order_relaxed);
-    else if (!strcmp(key, "master"))
-      p.master.store(v, std::memory_order_relaxed);
-    else if (!strncmp(key, "seq", 3)) {
-      const int s = atoi(key + 3);
-      if (s >= 0 && s < 16)
-        synth.seq_note[s].store(iv, std::memory_order_relaxed);
-    }
-  }
-
-  fclose(f);
-  return true;
-}
-
 static void reseed_adsr(float &att_t, float &dec_t, float &sus_v,
                         float &rel_t) {
   att_t = std::clamp(exp_unmap(k_to_time(synth.params.attack_k.load(
@@ -361,7 +185,7 @@ int main() {
   for (int k = 0; k < NUM_KEYS; ++k)
     held_note[k] = -1;
 
-  InitWindow(880, 854, "SYNTH");
+  InitWindow(880, 888, "SYNTH");
   SetTargetFPS(60);
 
   InitAudioDevice();
@@ -554,7 +378,7 @@ int main() {
     const int ls = synth.loop_state_hud.load(std::memory_order_relaxed);
     const int lp = synth.loop_pending_hud.load(std::memory_order_relaxed);
     const int playhead = synth.seq_step_hud.load(std::memory_order_relaxed);
-    const bool seq_running = synth.seq_on.load(std::memory_order_relaxed);
+    const int seq_run_state = synth.seq_run_hud.load(std::memory_order_relaxed);
 
     char track_strip[64] = "TRK: ";
     int offset = 5;
@@ -607,10 +431,18 @@ int main() {
     ClearBackground(BLACK);
 
     DrawText(TextFormat("OCT %+d (UP/DOWN)", octave), 10, 14, 18, GRAY);
-    DrawText(TextFormat("%s  %s %s (4=RUN 8=EDIT)", seq_strip,
-                        seq_running ? "RUN" : "STOP",
+
+    const char *run_text = seq_run_state == 2   ? "RUN"
+                           : seq_run_state == 1 ? "ARM"
+                                                : "STOP";
+
+    const Color run_color = seq_run_state == 2   ? GREEN
+                            : seq_run_state == 1 ? YELLOW
+                                                 : RAYWHITE;
+
+    DrawText(TextFormat("%s  %s %s (4=RUN 8=EDIT)", seq_strip, run_text,
                         seq_edit ? "EDIT" : "PLAY"),
-             200, 14, 18, seq_running ? GREEN : RAYWHITE);
+             200, 14, 18, run_color);
 
     DrawText(track_strip, 10, 40, 18, RAYWHITE);
     DrawText(loop_text, 200, 40, 18, loop_color);
@@ -709,6 +541,7 @@ int main() {
 
     L.section("TRANSPORT");
     {
+      // ROW 1: METRO, BPM, LOOP
       const bool metro = synth.params.metro_on.load(std::memory_order_relaxed);
       if (ui_button(UI_BTN_METRO, L.item(80), "METRO", metro))
         synth.params.metro_on.store(!metro, std::memory_order_relaxed);
@@ -725,12 +558,53 @@ int main() {
         synth.loop_lvl.store(loop_value, std::memory_order_relaxed);
       L.value(TextFormat("%.0f%%", loop_value * 100), GREEN, 48);
 
+      L.row();
+
+      // ROW 2: SEQ RUN, SEQ EDIT, GATE
       const bool running = synth.seq_on.load(std::memory_order_relaxed);
       if (ui_button(UI_BTN_SEQ_RUN, L.item(90), "SEQ RUN", running))
         synth.seq_on.store(!running, std::memory_order_relaxed);
 
       if (ui_button(UI_BTN_SEQ_EDIT, L.item(90), "SEQ EDIT", seq_edit))
         seq_edit = !seq_edit;
+
+      // Stateless: atomic read every frame, atomic write only while dragging.
+      float gate_value = synth.params.seq_gate.load(std::memory_order_relaxed);
+
+      L.label("GATE");
+      if (ui_slider(UI_SLD_GATE, L.item(140, 18), 0.05f, 1.0f, &gate_value))
+        synth.params.seq_gate.store(gate_value, std::memory_order_relaxed);
+
+      L.value(TextFormat("%.0f%%", gate_value * 100), GREEN, 48);
+
+      // ARPEGGIATOR CONTROLS
+      const bool ar = synth.params.arp_on.load(std::memory_order_relaxed);
+
+      if (ui_button(UI_BTN_ARP, L.item(70), "ARP", ar))
+        synth.params.arp_on.store(!ar, std::memory_order_relaxed);
+
+      const int am = synth.params.arp_mode.load(std::memory_order_relaxed);
+      const char *mn = am == 0 ? "UP" : am == 1 ? "DOWN" : "UPDN";
+
+      if (ui_button(UI_BTN_ARPMODE, L.item(90), mn, true))
+        synth.params.arp_mode.store((am + 1) % 3, std::memory_order_relaxed);
+
+      const int ao = synth.params.arp_oct.load(std::memory_order_relaxed);
+
+      if (ui_button(UI_BTN_ARPOCT, L.item(60), TextFormat("OCT%d", ao), true))
+        synth.params.arp_oct.store(ao % 3 + 1, std::memory_order_relaxed);
+
+      const int ad = synth.params.arp_div.load(std::memory_order_relaxed);
+
+      if (ui_button(UI_BTN_ARPDIV, L.item(60),
+                    ad == 1   ? "1/16"
+                    : ad == 2 ? "1/8"
+                              : "1/4",
+                    true))
+        synth.params.arp_div.store(ad == 1   ? 2
+                                   : ad == 2 ? 4
+                                             : 1,
+                                   std::memory_order_relaxed);
     }
     L.row();
 
@@ -912,24 +786,24 @@ int main() {
       if (ui_button(UI_BTN_SAVE, L.item(70), "SAVE", false)) {
         if (patch_name[0] != 0) {
           ensure_patch_dir();
-          save_patch(TextFormat("patches/%s.txt", patch_name));
+          save_patch(synth, TextFormat("patches/%s.txt", patch_name));
         }
       }
 
       if (ui_button(UI_BTN_LOAD, L.item(70), "LOAD", false)) {
-        if (load_patch(TextFormat("patches/%s.txt", patch_name)))
+        if (load_patch(synth, TextFormat("patches/%s.txt", patch_name)))
           reseed_adsr(att_t, dec_t, sus_v, rel_t);
       }
 
       if (ui_button(UI_BTN_PREV, L.item(40), "<", false)) {
         patch_step(patch_name, sizeof(patch_name), -1);
-        if (load_patch(TextFormat("patches/%s.txt", patch_name)))
+        if (load_patch(synth, TextFormat("patches/%s.txt", patch_name)))
           reseed_adsr(att_t, dec_t, sus_v, rel_t);
       }
 
       if (ui_button(UI_BTN_NEXT, L.item(40), ">", false)) {
         patch_step(patch_name, sizeof(patch_name), +1);
-        if (load_patch(TextFormat("patches/%s.txt", patch_name)))
+        if (load_patch(synth, TextFormat("patches/%s.txt", patch_name)))
           reseed_adsr(att_t, dec_t, sus_v, rel_t);
       }
     }

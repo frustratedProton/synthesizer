@@ -111,6 +111,13 @@ struct Params {
   std::atomic<float> reverb_size{0.84f};
   std::atomic<float> reverb_damp{0.3f};
 
+  // arp stuff
+  std::atomic<bool> arp_on{false};
+  std::atomic<int> arp_mode{0}; // 0=up 1=down 2=updown
+  std::atomic<int> arp_oct{1};  // 1..3 octave range
+  std::atomic<int> arp_div{1};  // ticks per arp step: 1=16ths 2=8ths 4=quarters
+
+  std::atomic<float> seq_gate{1.0f};
   std::atomic<float> master{0.6f};
 };
 
@@ -163,6 +170,7 @@ public:
   std::atomic<float> track_pan[NUM_TRACKS]{0.5f, 0.5f, 0.5f, 0.5f};
   std::atomic<int> track_hud[NUM_TRACKS]{};
   std::atomic<float> comp_gr_hud{1.0f};
+  std::atomic<int> seq_run_hud{0};
 
   void loop_toggle(int t) {
     if (t >= 0 && t < NUM_TRACKS)
@@ -180,11 +188,32 @@ public:
     NoteEvent e;
     LoopCmd c;
 
+    const bool arp = params.arp_on.load(std::memory_order_relaxed);
+
     while (queue_.pop(e)) {
-      if (e.on)
-        handle_note_on(e.note);
-      else
+      if (e.on) {
+        if (arp)
+          arp_insert(e.note);
+        else
+          handle_note_on(e.note);
+      } else {
         handle_note_off(e.note);
+        if (arp)
+          arp_remove(e.note);
+      }
+    }
+
+    if (arp != arp_prev) {
+      arp_prev = arp;
+
+      if (arp_last >= 0) {
+        handle_note_off(arp_last);
+        arp_last = -1;
+      }
+
+      arp_count = 0;
+      arp_idx = 0;
+      arp_timer = 0;
     }
 
     while (cmds_.pop(c)) {
@@ -330,6 +359,15 @@ public:
     const float bpm = params.bpm.load(std::memory_order_relaxed);
     const float master = params.master.load(std::memory_order_relaxed);
     const bool seq_on_local = seq_on.load(std::memory_order_relaxed);
+
+    const float seq_gate = params.seq_gate.load(std::memory_order_relaxed);
+
+    const int arp_mode =
+        std::clamp(params.arp_mode.load(std::memory_order_relaxed), 0, 2);
+    const int arp_oct =
+        std::clamp(params.arp_oct.load(std::memory_order_relaxed), 1, 3);
+    const int raw_div = params.arp_div.load(std::memory_order_relaxed);
+    const int arp_div = raw_div == 2 ? 2 : raw_div == 4 ? 4 : 1;
 
     float comp_gain = 1.0f;
 
@@ -750,6 +788,16 @@ public:
         }
       }
 
+      if (gate_timer > 0 && --gate_timer == 0 && seq_last >= 0) {
+        handle_note_off(seq_last);
+        seq_last = -1;
+      }
+
+      if (arp_timer > 0 && --arp_timer == 0 && arp_last >= 0) {
+        handle_note_off(arp_last);
+        arp_last = -1;
+      }
+
       tick_phase -= 1.0f;
 
       if (tick_phase <= 0.0f) {
@@ -768,7 +816,12 @@ public:
           }
         }
 
-        if (seq_on_local) {
+        if (seq_on_local && !seq_running && step == 0)
+          seq_running = true;
+        if (!seq_on_local)
+          seq_running = false;
+
+        if (seq_running) {
           if (seq_last >= 0)
             handle_note_off(seq_last);
 
@@ -777,12 +830,70 @@ public:
           if (n >= 0) {
             handle_note_on(n);
             seq_last = n;
+
+            if (seq_gate >= 0.999f) {
+              gate_timer = 0; // legato: legacy path, untouched
+            } else {
+              int gt = (int)(seq_gate * SAMPLE_RATE * 15.0f / bpm);
+              if (gt < 1)
+                gt = 1;
+              gate_timer = gt;
+            }
+
           } else {
             seq_last = -1;
+            gate_timer = 0;
           }
+
         } else if (seq_last >= 0) {
           handle_note_off(seq_last);
           seq_last = -1;
+          gate_timer = 0;
+        }
+
+        // ARPEGGIATOR
+        if (arp && step % arp_div == 0) {
+
+          if (arp_last >= 0) {
+            handle_note_off(arp_last);
+            arp_last = -1;
+          }
+
+          if (arp_count > 0) {
+
+            const int total = arp_count * arp_oct;
+
+            const int span =
+                (arp_mode == 2 && total > 1) ? 2 * total - 2 : total;
+
+            int pos = arp_idx % span;
+
+            if (arp_mode == 2 && pos >= total)
+              pos = span - pos;
+
+            const int sel = (arp_mode == 1) ? (total - 1 - pos) : pos;
+
+            const int note = arp_pool[sel % arp_count] + 12 * (sel / arp_count);
+
+            handle_note_on(note);
+            arp_last = note;
+
+            ++arp_idx;
+
+            if (seq_gate < 0.999f) {
+              int gt = (int)(seq_gate * arp_div * SAMPLE_RATE * 15.0f / bpm);
+
+              if (gt < 1)
+                gt = 1;
+
+              arp_timer = gt;
+            } else {
+              arp_timer = 0;
+            }
+
+          } else {
+            arp_idx = 0;
+          }
         }
 
         seq_step_hud.store(step, std::memory_order_relaxed);
@@ -825,6 +936,8 @@ public:
     loop_state_hud.store(lstate, std::memory_order_relaxed);
     loop_pending_hud.store(pending, std::memory_order_relaxed);
     comp_gr_hud.store(comp_gain, std::memory_order_relaxed);
+    seq_run_hud.store(seq_running ? 2 : (seq_on_local ? 1 : 0),
+                      std::memory_order_relaxed);
 
     for (int t = 0; t < NUM_TRACKS; ++t) {
       track_hud[t].store(
@@ -877,6 +990,8 @@ private:
   float tick_phase = 0.0f;
   int tick = 0;
   int seq_last = -1;
+  int gate_timer = 0;
+  bool seq_running = false;
 
   float click_phase = 0.0f;
   float click_env = 0.0f;
@@ -888,7 +1003,6 @@ private:
   float ap_buf[VERB_APS][AP_MAX] = {};
   int ap_pos[VERB_APS] = {};
 
-  // ST-2: right-channel duplicate state (decorrelated in ST-3/ST-4)
   float delay_buffer_r[DELAY_LEN] = {};
 
   float comb_buf_r[VERB_COMBS][COMB_MAX + STEREO_SPREAD] = {};
@@ -896,6 +1010,13 @@ private:
   int comb_pos_r[VERB_COMBS] = {};
   float ap_buf_r[VERB_APS][AP_MAX + STEREO_SPREAD] = {};
   int ap_pos_r[VERB_APS] = {};
+
+  int arp_pool[16];
+  int arp_count = 0;
+  int arp_idx = 0;
+  int arp_last = -1;
+  int arp_timer = 0;
+  bool arp_prev = false;
 
   uint32_t rng = 0x12345678;
   float noise_sample() {
@@ -939,6 +1060,29 @@ private:
         voices[j].env_state = ENV_RELEASE;
       }
     }
+  }
+
+  void arp_insert(int note) {
+    if (arp_count >= 16)
+      return;
+    for (int i = 0; i < arp_count; ++i)
+      if (arp_pool[i] == note)
+        return;
+    int i = arp_count++;
+    while (i > 0 && arp_pool[i - 1] > note) {
+      arp_pool[i] = arp_pool[i - 1];
+      --i;
+    }
+    arp_pool[i] = note;
+  }
+  void arp_remove(int note) {
+    for (int i = 0; i < arp_count; ++i)
+      if (arp_pool[i] == note) {
+        for (int j = i; j < arp_count - 1; ++j)
+          arp_pool[j] = arp_pool[j + 1];
+        --arp_count;
+        return;
+      }
   }
 };
 } // namespace syn

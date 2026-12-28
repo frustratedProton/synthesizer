@@ -66,6 +66,7 @@ enum {
   UI_BTN_METRO = 0,
   UI_SLD_BPM,
   UI_SLD_LOOP,
+  UI_BTN_LOOPRUN,
 
   UI_BTN_TRK_0,
   UI_BTN_TRK_1,
@@ -76,6 +77,11 @@ enum {
   UI_BTN_MUTE_1,
   UI_BTN_MUTE_2,
   UI_BTN_MUTE_3,
+
+  UI_BTN_CLR_0,
+  UI_BTN_CLR_1,
+  UI_BTN_CLR_2,
+  UI_BTN_CLR_3,
 
   UI_BTN_SEQ_RUN,
   UI_BTN_SEQ_EDIT,
@@ -198,139 +204,12 @@ int main() {
 
   while (!WindowShouldClose()) {
     const bool typing = (ui_focus != -1);
-    const float dt = GetFrameTime();
 
     if (!typing) {
-      if (IsKeyPressed(KEY_F7) || IsKeyPressed(KEY_TAB))
-        synth.params.wave = (synth.params.wave + 1) % 3;
-      if (IsKeyPressed(KEY_KP_1))
-        synth.params.wave = 0;
-      if (IsKeyPressed(KEY_KP_2))
-        synth.params.wave = 1;
-      if (IsKeyPressed(KEY_KP_3))
-        synth.params.wave = 2;
-
-      if (IsKeyDown(KEY_LEFT))
-        synth.params.pulse_width -= 0.3f * dt;
-      if (IsKeyDown(KEY_RIGHT))
-        synth.params.pulse_width += 0.3f * dt;
-      if (synth.params.pulse_width < 0.05f)
-        synth.params.pulse_width = 0.05f;
-      if (synth.params.pulse_width > 0.95f)
-        synth.params.pulse_width = 0.95f;
-
       if (IsKeyPressed(KEY_UP) && octave < 4)
         ++octave;
       if (IsKeyPressed(KEY_DOWN) && octave > -2)
         --octave;
-
-      if (IsKeyPressed(KEY_F8))
-        synth.params.blep = !synth.params.blep;
-
-      if (IsKeyDown(KEY_MINUS))
-        synth.params.cutoff =
-            synth.params.cutoff.load(std::memory_order_relaxed) *
-            exp2f(-1.5f * dt);
-      if (IsKeyDown(KEY_EQUAL))
-        synth.params.cutoff =
-            synth.params.cutoff.load(std::memory_order_relaxed) *
-            exp2f(1.5f * dt);
-      if (synth.params.cutoff < 40.0f)
-        synth.params.cutoff = 40.0f;
-      if (synth.params.cutoff > 9000.0f)
-        synth.params.cutoff = 9000.0f;
-
-      if (IsKeyDown(KEY_F9))
-        synth.params.q += 1.0f * dt;
-      if (IsKeyDown(KEY_F10))
-        synth.params.q -= 1.0f * dt;
-      if (synth.params.q < 0.05f)
-        synth.params.q = 0.05f;
-      if (synth.params.q > 1.6f)
-        synth.params.q = 1.6f;
-
-      if (IsKeyPressed(KEY_F))
-        synth.params.filter_on = !synth.params.filter_on;
-
-      if (IsKeyPressed(KEY_L))
-        synth.params.lfo_dest = (synth.params.lfo_dest + 1) % 3;
-      if (IsKeyDown(KEY_RIGHT_BRACKET))
-        synth.params.lfo_amt += 0.5f * dt;
-      if (IsKeyDown(KEY_LEFT_BRACKET))
-        synth.params.lfo_amt -= 0.5f * dt;
-      if (synth.params.lfo_amt < 0.0f)
-        synth.params.lfo_amt = 0.0f;
-      if (synth.params.lfo_amt > 1.0f)
-        synth.params.lfo_amt = 1.0f;
-
-      if (IsKeyDown(KEY_F1))
-        synth.params.sub_lvl -= 0.5f * dt;
-      if (IsKeyDown(KEY_F2))
-        synth.params.sub_lvl += 0.5f * dt;
-      if (IsKeyDown(KEY_F3))
-        synth.params.noise_lvl -= 0.5f * dt;
-      if (IsKeyDown(KEY_F4))
-        synth.params.noise_lvl += 0.5f * dt;
-      if (synth.params.sub_lvl < 0.0f)
-        synth.params.sub_lvl = 0.0f;
-      if (synth.params.sub_lvl > 1.0f)
-        synth.params.sub_lvl = 1.0f;
-      if (synth.params.noise_lvl < 0.0f)
-        synth.params.noise_lvl = 0.0f;
-      if (synth.params.noise_lvl > 1.0f)
-        synth.params.noise_lvl = 1.0f;
-
-      if (IsKeyPressed(KEY_SLASH))
-        synth.params.chorus_on = !synth.params.chorus_on;
-      if (IsKeyDown(KEY_F5))
-        synth.params.chorus_mix -= 0.5f * dt;
-      if (IsKeyDown(KEY_F6))
-        synth.params.chorus_mix += 0.5f * dt;
-      if (synth.params.chorus_mix < 0.0f)
-        synth.params.chorus_mix = 0.0f;
-      if (synth.params.chorus_mix > 1.0f)
-        synth.params.chorus_mix = 1.0f;
-
-      if (IsKeyPressed(KEY_PERIOD))
-        synth.params.delay_on = !synth.params.delay_on;
-      if (IsKeyDown(KEY_KP_4))
-        synth.params.delay_time -= 0.5f * dt;
-      if (IsKeyDown(KEY_KP_5))
-        synth.params.delay_time += 0.5f * dt;
-      if (synth.params.delay_time < 0.05f)
-        synth.params.delay_time = 0.05f;
-      if (synth.params.delay_time > 1.9f)
-        synth.params.delay_time = 1.9f;
-
-      if (IsKeyDown(KEY_SEMICOLON))
-        synth.params.delay_feedback -= 0.5f * dt;
-      if (IsKeyDown(KEY_APOSTROPHE))
-        synth.params.delay_feedback += 0.5f * dt;
-      if (synth.params.delay_feedback < 0.0f)
-        synth.params.delay_feedback = 0.0f;
-      if (synth.params.delay_feedback > 0.95f)
-        synth.params.delay_feedback = 0.95f;
-
-      if (IsKeyPressed(KEY_K))
-        synth.params.metro_on = !synth.params.metro_on;
-
-      if (IsKeyDown(KEY_O))
-        synth.params.bpm -= 30.0f * dt;
-      if (IsKeyDown(KEY_P))
-        synth.params.bpm += 30.0f * dt;
-      if (synth.params.bpm < 40.0f)
-        synth.params.bpm = 40.0f;
-      if (synth.params.bpm > 240.0f)
-        synth.params.bpm = 240.0f;
-
-      if (IsKeyPressed(KEY_ZERO))
-        sel = (sel + 1) % syn::NUM_TRACKS;
-
-      if (IsKeyPressed(KEY_NINE)) {
-        const bool muted =
-            synth.track_mute[sel].load(std::memory_order_relaxed);
-        synth.track_mute[sel].store(!muted, std::memory_order_relaxed);
-      }
 
       if (IsKeyPressed(KEY_SPACE)) {
         if (seq_edit) {
@@ -340,16 +219,6 @@ int main() {
           synth.loop_toggle(sel);
         }
       }
-
-      if (IsKeyPressed(KEY_A))
-        synth.loop_clear(sel);
-
-      if (IsKeyPressed(KEY_FOUR))
-        synth.seq_on.store(!synth.seq_on.load(std::memory_order_relaxed),
-                           std::memory_order_relaxed);
-
-      if (IsKeyPressed(KEY_EIGHT))
-        seq_edit = !seq_edit;
     }
 
     const bool focused = IsWindowFocused();
@@ -416,9 +285,9 @@ int main() {
             ? "LOOP: PLAYING -> dub at loop top"
         : (lp == syn::LOOP_PLAY && ls == syn::LOOP_DUB)
             ? "LOOP: OVERDUB -> out at loop top"
-        : ls == syn::LOOP_REC  ? "LOOP: REC [SPACE]=set  (A)=clear"
+        : ls == syn::LOOP_REC  ? "LOOP: REC [SPACE]=set [CLR]=clear"
         : ls == syn::LOOP_PLAY ? "LOOP: PLAYING [SPACE]=dub"
-        : ls == syn::LOOP_DUB  ? "LOOP: OVERDUB [SPACE]=done  (A)=clear"
+        : ls == syn::LOOP_DUB  ? "LOOP: OVERDUB [SPACE]=done [CLR]=clear"
                                : "LOOP: empty [SPACE]=rec";
 
     const Color loop_color = lp >= 0                ? YELLOW
@@ -428,7 +297,7 @@ int main() {
                                                     : GRAY;
 
     BeginDrawing();
-    ClearBackground(BLACK);
+    ClearBackground(J_PANEL);
 
     DrawText(TextFormat("OCT %+d (UP/DOWN)", octave), 10, 14, 18, GRAY);
 
@@ -440,7 +309,7 @@ int main() {
                             : seq_run_state == 1 ? YELLOW
                                                  : RAYWHITE;
 
-    DrawText(TextFormat("%s  %s %s (4=RUN 8=EDIT)", seq_strip, run_text,
+    DrawText(TextFormat("%s  %s %s", seq_strip, run_text,
                         seq_edit ? "EDIT" : "PLAY"),
              200, 14, 18, run_color);
 
@@ -558,6 +427,12 @@ int main() {
         synth.loop_lvl.store(loop_value, std::memory_order_relaxed);
       L.value(TextFormat("%.0f%%", loop_value * 100), GREEN, 48);
 
+      const int lrh = synth.loop_run_hud.load(std::memory_order_relaxed);
+      const char *lrt = lrh == 2 ? "PLAY" : lrh == 1 ? "ARM" : "STOP";
+
+      if (ui_button(UI_BTN_LOOPRUN, L.item(70), lrt, lrh == 2))
+        synth.loop_run.store(lrh == 0, std::memory_order_relaxed);
+
       L.row();
 
       // ROW 2: SEQ RUN, SEQ EDIT, GATE
@@ -619,9 +494,14 @@ int main() {
 
     for (int t = 0; t < syn::NUM_TRACKS; ++t) {
       const bool muted = synth.track_mute[t].load(std::memory_order_relaxed);
-      if (ui_button(UI_BTN_MUTE_0 + t, L.item(200), "MUTE", muted))
+
+      if (ui_button(UI_BTN_MUTE_0 + t, L.item(150), "MUTE", muted))
         synth.track_mute[t].store(!muted, std::memory_order_relaxed);
+
+      if (ui_button(UI_BTN_CLR_0 + t, L.item(44), "CLR", false))
+        synth.loop_clear(t);
     }
+
     L.row();
 
     for (int t = 0; t < syn::NUM_TRACKS; ++t) {

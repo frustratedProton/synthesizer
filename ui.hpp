@@ -4,6 +4,17 @@
 #include <algorithm>
 #include <cstring>
 
+// Juno-106 palette
+constexpr Color J_PANEL = {52, 52, 56, 255};
+constexpr Color J_SLOT = {20, 20, 22, 255};
+constexpr Color J_BTN = {42, 42, 46, 255};
+constexpr Color J_CAP = {88, 88, 94, 255};
+constexpr Color J_TEXT = {240, 240, 238, 255};
+constexpr Color J_HAIR = {200, 200, 198, 160};
+constexpr Color J_RED = {196, 34, 43, 255};
+constexpr Color J_BLUE = {62, 132, 193, 255};
+constexpr Color J_LED = {255, 64, 48, 255};
+
 static int ui_active = -1;
 static int ui_focus = -1;
 
@@ -23,18 +34,19 @@ static bool ui_button(int id, Rectangle r, const char *label, bool active) {
     ui_active = -1;
   }
 
-  Color bg = active ? DARKGREEN : DARKGRAY;
+  // Juno-106 button body
+  DrawRectangleRec(r, J_BTN);
+  DrawRectangleLinesEx(r, 1, J_HAIR);
 
-  if (hovered)
-    bg = active ? GREEN : GRAY;
+  // Small LED indicator
+  Rectangle led = {r.x + r.width - 11, r.y + 4, 6, 6};
 
-  DrawRectangleRec(r, bg);
-  DrawRectangleLinesEx(r, 1, RAYWHITE);
+  DrawRectangleRec(led, active ? J_LED : J_SLOT);
 
+  // Button lettering
   int tw = MeasureText(label, 12);
-
   DrawText(label, (int)(r.x + (r.width - tw) / 2),
-           (int)(r.y + (r.height - 12) / 2), 12, RAYWHITE);
+           (int)(r.y + (r.height - 12) / 2), 12, J_TEXT);
 
   return clicked;
 }
@@ -65,10 +77,24 @@ static bool ui_slider(int id, Rectangle r, float min_val, float max_val,
     }
   }
 
-  DrawRectangleRec(r, DARKGRAY);
+  // Slider slot
+  DrawRectangleRec(r, J_SLOT);
+
   float t = (*value - min_val) / (max_val - min_val);
-  DrawRectangleRec({r.x, r.y, r.width * t, r.height}, GREEN);
-  DrawRectangleLinesEx(r, 1, RAYWHITE);
+  t = std::clamp(t, 0.0f, 1.0f);
+
+  // Fader cap
+  const float cap_w = 8.0f;
+  const float cap_x = r.x + t * (r.width - cap_w);
+
+  Rectangle cap = {cap_x, r.y - 2, cap_w, r.height + 4};
+
+  DrawRectangleRec(cap, J_CAP);
+  DrawRectangleLinesEx(cap, 1, J_HAIR);
+
+  // White indicator line
+  DrawLine((int)cap.x, (int)(cap.y + cap.height / 2), (int)(cap.x + cap.width),
+           (int)(cap.y + cap.height / 2), J_TEXT);
 
   return changed;
 }
@@ -90,12 +116,12 @@ struct Layout {
     return r;
   }
 
-  void label(const char *s, Color c = RAYWHITE) {
+  void label(const char *s, Color c = J_TEXT) {
     DrawText(s, (int)x, (int)(y + (ROW_H - 14) * 0.5f), 14, c);
     x += MeasureText(s, 14) + GAP;
   }
 
-  void value(const char *s, Color c = GREEN, float w = 64.0f) {
+  void value(const char *s, Color c = J_LED, float w = 64.0f) {
     DrawText(s, (int)x, (int)(y + (ROW_H - 14) * 0.5f), 14, c);
     x += w;
   }
@@ -108,9 +134,19 @@ struct Layout {
   void section(const char *title) {
     x = 10.0f;
     y += 6.0f;
-    DrawLine(10, (int)y, 870, (int)y, DARKGRAY);
-    DrawText(title, 14, (int)y + 5, 12, GRAY);
-    y += 24.0f;
+
+    // Hairline above section
+    DrawLine(10, (int)y, 870, (int)y, J_HAIR);
+
+    // PATCH gets the distinctive blue strip
+    const bool patch = (strcmp(title, "PATCH") == 0);
+    Color bar_color = patch ? J_BLUE : J_RED;
+
+    DrawRectangle(10, (int)y + 1, 860, 22, bar_color);
+
+    DrawText(title, 18, (int)y + 5, 14, J_TEXT);
+
+    y += 30.0f;
   }
 };
 
@@ -149,11 +185,11 @@ static void ui_textbox(int id, Rectangle r, char *buf, int cap) {
       ui_focus = -1;
   }
 
-  DrawRectangleRec(r, focused_box ? Color{40, 40, 60, 255} : DARKGRAY);
-  DrawRectangleLinesEx(r, 1, focused_box ? GREEN : RAYWHITE);
-  DrawText(buf, (int)r.x + 6, (int)(r.y + (r.height - 14) / 2), 14, RAYWHITE);
+  DrawRectangleRec(r, J_SLOT);
+  DrawRectangleLinesEx(r, 1, focused_box ? J_LED : J_HAIR);
+  DrawText(buf, (int)r.x + 6, (int)(r.y + (r.height - 14) / 2), 14, J_TEXT);
 
   if (focused_box && ((int)(GetTime() * 2) & 1))
     DrawText("_", (int)(r.x + 8 + MeasureText(buf, 14)),
-             (int)(r.y + (r.height - 14) / 2), 14, GREEN);
+             (int)(r.y + (r.height - 14) / 2), 14, J_LED);
 }

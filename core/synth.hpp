@@ -68,7 +68,7 @@ struct Params {
   // filter stuff (state + knoobs)
   std::atomic<float> cutoff{1000.0f};
   std::atomic<float> q{1.0f};
-  std::atomic<bool> filter_on{true};
+  std::atomic<bool> filter_on{false};
 
   std::atomic<float> env_amount{3000.0f};
 
@@ -157,6 +157,9 @@ class Synth {
 public:
   Params params;
 
+  std::atomic<bool> loop_run{true};
+  std::atomic<int> loop_run_hud{2}; // 0=STOP 1=ARM 2=RUN
+
   std::atomic<bool> seq_on{false};
   std::atomic<int> seq_note[16] = {-1, -1, -1, -1, -1, -1, -1, -1,
                                    -1, -1, -1, -1, -1, -1, -1, -1};
@@ -238,11 +241,14 @@ public:
         }
 
       } else {
-
+        loop_run.store(true, std::memory_order_relaxed);
         switch (lstate) {
 
         case LOOP_EMPTY:
           rec_track = c.track;
+
+          loop_live = true;
+          loop_arm = false;
 
           if (params.metro_on.load(std::memory_order_relaxed)) {
             pending = LOOP_REC;
@@ -300,6 +306,25 @@ public:
       lstate = LOOP_REC;
       loop_pos = 0;
       pending = -1;
+    }
+
+    const bool loop_run_local = loop_run.load(std::memory_order_relaxed);
+
+    if (!loop_run_local) {
+      loop_arm = false;
+
+      if (loop_live) {
+        loop_live = false;
+        loop_pos = 0;
+        pending = -1;
+
+        if (lstate == LOOP_REC)
+          lstate = LOOP_EMPTY;
+        else if (lstate == LOOP_DUB)
+          lstate = LOOP_PLAY;
+      }
+    } else if (!loop_live) {
+      loop_arm = true;
     }
 
     const int wave = params.wave.load(std::memory_order_relaxed);
@@ -723,7 +748,8 @@ public:
           lstate = LOOP_PLAY;
         }
 
-      } else if (loop_len > 0 && (lstate == LOOP_PLAY || lstate == LOOP_DUB)) {
+      } else if (loop_live && loop_len > 0 &&
+                 (lstate == LOOP_PLAY || lstate == LOOP_DUB)) {
         float loop_out_l = 0.0f;
         float loop_out_r = 0.0f;
         const bool in_fade =
@@ -814,6 +840,12 @@ public:
             click_phase = 0.0f;
             click_freq = (step == 0) ? 1760.0f : 880.0f;
           }
+        }
+
+        if (loop_arm && step == 0) {
+          loop_arm = false;
+          loop_live = true;
+          loop_pos = 0;
         }
 
         if (seq_on_local && !seq_running && step == 0)
@@ -934,6 +966,8 @@ public:
     }
 
     loop_state_hud.store(lstate, std::memory_order_relaxed);
+    loop_run_hud.store(loop_live ? 2 : (loop_arm ? 1 : 0),
+                       std::memory_order_relaxed);
     loop_pending_hud.store(pending, std::memory_order_relaxed);
     comp_gr_hud.store(comp_gain, std::memory_order_relaxed);
     seq_run_hud.store(seq_running ? 2 : (seq_on_local ? 1 : 0),
@@ -951,6 +985,9 @@ public:
 
 private:
   Voice voices[6];
+
+  bool loop_live = true;
+  bool loop_arm = false;
 
   SpscQueue<NoteEvent> queue_;
 

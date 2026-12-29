@@ -14,11 +14,13 @@ constexpr Color J_HAIR = {200, 200, 198, 160};
 constexpr Color J_RED = {196, 34, 43, 255};
 constexpr Color J_BLUE = {62, 132, 193, 255};
 constexpr Color J_LED = {255, 64, 48, 255};
+constexpr Color J_CREAM{230, 208, 130, 255};
 
 static int ui_active = -1;
 static int ui_focus = -1;
 
-static bool ui_button(int id, Rectangle r, const char *label, bool active) {
+static bool ui_button(int id, Rectangle r, const char *label, bool active,
+                      Color btn_color = J_BTN) {
   Vector2 mouse = GetMousePosition();
   bool hovered = CheckCollisionPointRec(mouse, r);
   bool clicked = false;
@@ -34,19 +36,21 @@ static bool ui_button(int id, Rectangle r, const char *label, bool active) {
     ui_active = -1;
   }
 
-  // Juno-106 button body
-  DrawRectangleRec(r, J_BTN);
+  DrawRectangleRec(r, btn_color);
   DrawRectangleLinesEx(r, 1, J_HAIR);
 
-  // Small LED indicator
   Rectangle led = {r.x + r.width - 11, r.y + 4, 6, 6};
 
   DrawRectangleRec(led, active ? J_LED : J_SLOT);
 
-  // Button lettering
   int tw = MeasureText(label, 12);
+  Color text_color = (btn_color.r == J_CREAM.r && btn_color.g == J_CREAM.g &&
+                      btn_color.b == J_CREAM.b)
+                         ? J_PANEL
+                         : J_TEXT;
+
   DrawText(label, (int)(r.x + (r.width - tw) / 2),
-           (int)(r.y + (r.height - 12) / 2), 12, J_TEXT);
+           (int)(r.y + (r.height - 12) / 2), 12, text_color);
 
   return clicked;
 }
@@ -77,13 +81,11 @@ static bool ui_slider(int id, Rectangle r, float min_val, float max_val,
     }
   }
 
-  // Slider slot
   DrawRectangleRec(r, J_SLOT);
 
   float t = (*value - min_val) / (max_val - min_val);
   t = std::clamp(t, 0.0f, 1.0f);
 
-  // Fader cap
   const float cap_w = 8.0f;
   const float cap_x = r.x + t * (r.width - cap_w);
 
@@ -92,22 +94,74 @@ static bool ui_slider(int id, Rectangle r, float min_val, float max_val,
   DrawRectangleRec(cap, J_CAP);
   DrawRectangleLinesEx(cap, 1, J_HAIR);
 
-  // White indicator line
   DrawLine((int)cap.x, (int)(cap.y + cap.height / 2), (int)(cap.x + cap.width),
            (int)(cap.y + cap.height / 2), J_TEXT);
 
   return changed;
 }
 
+static bool ui_vslider(int id, Rectangle r, float min_val, float max_val,
+                       float *value) {
+  Vector2 mouse = GetMousePosition();
+  bool hovered = CheckCollisionPointRec(mouse, r);
+  bool changed = false;
+
+  if (ui_active == -1 && hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    ui_active = id;
+  }
+
+  if (ui_active == id) {
+    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+      float t = 1.0f - (mouse.y - r.y) / r.height;
+      t = std::clamp(t, 0.0f, 1.0f);
+
+      float new_value = min_val + t * (max_val - min_val);
+
+      if (new_value != *value) {
+        *value = new_value;
+        changed = true;
+      }
+    } else {
+      ui_active = -1;
+    }
+  }
+
+  Rectangle slot = {r.x + r.width / 2 - 4, r.y, 8, r.height};
+  DrawRectangleRec(slot, J_SLOT);
+
+  for (int i = 0; i <= 10; ++i) {
+    const float ty = r.y + r.height * (1.0f - i / 10.0f);
+    const float tw = (i % 5 == 0) ? 10.0f : 5.0f;
+    DrawRectangle((int)(slot.x - tw - 3), (int)ty, (int)tw, 1, J_HAIR);
+  }
+
+  float t = (*value - min_val) / (max_val - min_val);
+  t = std::clamp(t, 0.0f, 1.0f);
+
+  const float cap_h = 14.0f;
+  Rectangle cap = {r.x, r.y + (1.0f - t) * (r.height - cap_h), r.width, cap_h};
+
+  DrawRectangleRec(cap, J_CAP);
+  DrawRectangleLinesEx(cap, 1, J_HAIR);
+  DrawLine((int)cap.x, (int)(cap.y + cap_h / 2), (int)(cap.x + cap.width),
+           (int)(cap.y + cap_h / 2), J_TEXT);
+
+  return changed;
+}
+
 struct Layout {
   float x = 10.0f, y = 0.0f;
+  float ox = 10.0f, w = 860.0f;
+
   static constexpr float GAP = 10.0f;
   static constexpr float ROW_H = 24.0f;
   static constexpr float ROW_GAP = 8.0f;
 
-  void begin(float start_y) {
-    x = 10.0f;
-    y = start_y;
+  void begin(float x0, float y0, float width) {
+    ox = x0;
+    x = x0;
+    y = y0;
+    w = width;
   }
 
   Rectangle item(float w, float h = ROW_H) {
@@ -127,25 +181,19 @@ struct Layout {
   }
 
   void row() {
-    x = 10.0f;
+    x = ox;
     y += ROW_H + ROW_GAP;
   }
 
+  void pad(float dy) { y += dy; }
+
   void section(const char *title) {
-    x = 10.0f;
+    x = ox;
     y += 6.0f;
-
-    // Hairline above section
-    DrawLine(10, (int)y, 870, (int)y, J_HAIR);
-
-    // PATCH gets the distinctive blue strip
+    DrawLine((int)ox, (int)y, (int)(ox + w), (int)y, J_HAIR);
     const bool patch = (strcmp(title, "PATCH") == 0);
-    Color bar_color = patch ? J_BLUE : J_RED;
-
-    DrawRectangle(10, (int)y + 1, 860, 22, bar_color);
-
-    DrawText(title, 18, (int)y + 5, 14, J_TEXT);
-
+    DrawRectangle((int)ox, (int)y + 1, (int)w, 22, patch ? J_BLUE : J_RED);
+    DrawText(title, (int)ox + 8, (int)y + 5, 14, J_TEXT);
     y += 30.0f;
   }
 };

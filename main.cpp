@@ -172,6 +172,173 @@ static void reseed_adsr(float &att_t, float &dec_t, float &sus_v,
                      0.0f, 1.0f);
 }
 
+constexpr float VB_Y = 66.0f;
+constexpr float VB_BTN_Y = VB_Y + 30.0f;
+constexpr float VB_FY = VB_Y + 62.0f;
+constexpr float VB_FH = 130.0f;
+constexpr float VB_FW = 34.0f;
+constexpr float RACK_Y = 300.0f;
+
+static void vband_bar(float x, float w, const char *title) {
+  DrawRectangle((int)x, (int)VB_Y, (int)w, 22, J_RED);
+  DrawText(title, (int)x + 8, (int)VB_Y + 4, 14, J_TEXT);
+}
+
+static bool vfader(int id, float x, const char *name, float lo, float hi,
+                   float *v) {
+  const bool ch = ui_vslider(id, {x, VB_FY, VB_FW, VB_FH}, lo, hi, v);
+  const int tw = MeasureText(name, 10);
+  DrawText(name, (int)(x + VB_FW / 2 - tw * 0.5), (int)(VB_FY + VB_FH + 8), 10,
+           J_TEXT);
+  return ch;
+}
+
+static void vval(float x, const char *s) {
+  const int tw = MeasureText(s, 10);
+  DrawText(s, (int)(x + VB_FW / 2 - tw * 0.5), (int)(VB_FY + VB_FH + 22), 10,
+           J_LED);
+}
+
+static bool hfader(int id, Rectangle r, float lo, float hi, float *v,
+                   const char *name) {
+  const bool ch = ui_slider(id, r, lo, hi, v);
+  const int tw = MeasureText(name, 10);
+  DrawText(name, (int)(r.x + r.width / 2 - tw * 0.5), (int)(r.y + r.height + 7),
+           10, J_TEXT);
+  return ch;
+}
+
+static void draw_voice_band(float &att_t, float &dec_t, float &sus_v,
+                            float &rel_t) {
+
+  // LFO STUFF
+  vband_bar(10, 140, "LFO");
+  {
+    const int ld = synth.params.lfo_dest.load(std::memory_order_relaxed);
+    const char *dn = ld == 0 ? "PITCH" : ld == 1 ? "CUT" : "PW";
+    if (ui_button(UI_BTN_LFODEST, {18, VB_BTN_Y, 80, 24}, dn, true))
+      synth.params.lfo_dest.store((ld + 1) % 3, std::memory_order_relaxed);
+
+    const float lr = synth.params.lfo_rate.load(std::memory_order_relaxed);
+    float lt = exp_unmap(lr, 0.1f, 20.0f);
+    if (vfader(UI_SLD_LFORATE, 30, "RATE", 0.0f, 1.0f, &lt))
+      synth.params.lfo_rate.store(exp_map(lt, 0.1f, 20.0f),
+                                  std::memory_order_relaxed);
+    vval(30, TextFormat("%.1f", exp_map(lt, 0.1f, 20.0f)));
+
+    float la = synth.params.lfo_amt.load(std::memory_order_relaxed);
+    if (vfader(UI_SLD_LFOAMT, 88, "AMT", 0.0f, 1.0f, &la))
+      synth.params.lfo_amt.store(la, std::memory_order_relaxed);
+    vval(88, TextFormat("%.0f", la * 100));
+  }
+
+  // DCO stuff
+  vband_bar(164, 230, "DCO");
+  {
+    const int wv = synth.params.wave.load(std::memory_order_relaxed);
+    if (ui_button(UI_BTN_WAVE_1, {168, VB_BTN_Y, 50, 24}, "SAW", wv == 1))
+      synth.params.wave.store(1, std::memory_order_relaxed);
+    if (ui_button(UI_BTN_WAVE_2, {222, VB_BTN_Y, 50, 24}, "SQR", wv == 2))
+      synth.params.wave.store(2, std::memory_order_relaxed);
+    if (ui_button(UI_BTN_WAVE_0, {276, VB_BTN_Y, 50, 24}, "SIN", wv == 0))
+      synth.params.wave.store(0, std::memory_order_relaxed);
+
+    const bool bl = synth.params.blep.load(std::memory_order_relaxed);
+    if (ui_button(UI_BTN_BLEP, {330, VB_BTN_Y, 50, 24}, "BLEP", bl))
+      synth.params.blep.store(!bl, std::memory_order_relaxed);
+
+    float pw = synth.params.pulse_width.load(std::memory_order_relaxed);
+    if (vfader(UI_SLD_PW, 196, "PW", 0.05f, 0.95f, &pw))
+      synth.params.pulse_width.store(pw, std::memory_order_relaxed);
+    vval(196, TextFormat("%.0f", pw * 100));
+
+    float sub = synth.params.sub_lvl.load(std::memory_order_relaxed);
+    if (vfader(UI_SLD_SUB, 252, "SUB", 0.0f, 1.0f, &sub))
+      synth.params.sub_lvl.store(sub, std::memory_order_relaxed);
+    vval(252, TextFormat("%.0f", sub * 100));
+
+    float noi = synth.params.noise_lvl.load(std::memory_order_relaxed);
+    if (vfader(UI_SLD_NOISE, 308, "NOISE", 0.0f, 1.0f, &noi))
+      synth.params.noise_lvl.store(noi, std::memory_order_relaxed);
+    vval(308, TextFormat("%.0f", noi * 100));
+  }
+
+  // VCF stuff
+  vband_bar(408, 180, "VCF");
+  {
+    const bool fo = synth.params.filter_on.load(std::memory_order_relaxed);
+    if (ui_button(UI_BTN_FILT, {416, VB_BTN_Y, 60, 24}, "FILT", fo))
+      synth.params.filter_on.store(!fo, std::memory_order_relaxed);
+
+    const float cut = synth.params.cutoff.load(std::memory_order_relaxed);
+    float ct = exp_unmap(cut, 40.0f, 9000.0f);
+    if (vfader(UI_SLD_CUT, 428, "FREQ", 0.0f, 1.0f, &ct))
+      synth.params.cutoff.store(exp_map(ct, 40.0f, 9000.0f),
+                                std::memory_order_relaxed);
+    vval(428, TextFormat("%.0f", exp_map(ct, 40.0f, 9000.0f)));
+
+    const float qv = synth.params.q.load(std::memory_order_relaxed);
+    float res = (1.6f - qv) / 1.55f;
+    if (vfader(UI_SLD_RES, 480, "RES", 0.0f, 1.0f, &res))
+      synth.params.q.store(1.6f - 1.55f * res, std::memory_order_relaxed);
+    vval(480, TextFormat("%.0f", res * 100));
+
+    float ea = synth.params.env_amount.load(std::memory_order_relaxed);
+    if (vfader(UI_SLD_ENVAMT, 532, "ENV", 0.0f, 6000.0f, &ea))
+      synth.params.env_amount.store(ea, std::memory_order_relaxed);
+    vval(532, TextFormat("%.0f", ea));
+  }
+
+  // ENV stuff
+  vband_bar(602, 220, "ENV");
+  {
+    if (vfader(UI_SLD_ATT, 618, "A", 0.0f, 1.0f, &att_t))
+      synth.params.attack_k.store(time_to_k(exp_map(att_t, 0.001f, 2.0f)),
+                                  std::memory_order_relaxed);
+    vval(618, TextFormat("%.0f", exp_map(att_t, 0.001f, 2.0f) * 1000));
+
+    if (vfader(UI_SLD_DEC, 670, "D", 0.0f, 1.0f, &dec_t))
+      synth.params.decay_k.store(time_to_k(exp_map(dec_t, 0.010f, 3.0f)),
+                                 std::memory_order_relaxed);
+    vval(670, TextFormat("%.0f", exp_map(dec_t, 0.010f, 3.0f) * 1000));
+
+    if (vfader(UI_SLD_SUS, 722, "S", 0.0f, 1.0f, &sus_v))
+      synth.params.sustain.store(sus_v, std::memory_order_relaxed);
+    vval(722, TextFormat("%.0f", sus_v * 100));
+
+    if (vfader(UI_SLD_REL, 774, "R", 0.0f, 1.0f, &rel_t))
+      synth.params.release_k.store(time_to_k(exp_map(rel_t, 0.010f, 5.0f)),
+                                   std::memory_order_relaxed);
+    vval(774, TextFormat("%.0f", exp_map(rel_t, 0.010f, 5.0f) * 1000));
+  }
+
+  // chorus
+  vband_bar(836, 120, "CHORUS");
+  {
+    const bool ch = synth.params.chorus_on.load(std::memory_order_relaxed);
+    if (ui_button(UI_BTN_CHOR, {844, VB_BTN_Y, 60, 24}, "ON", ch, J_CREAM))
+      synth.params.chorus_on.store(!ch, std::memory_order_relaxed);
+
+    float cm = synth.params.chorus_mix.load(std::memory_order_relaxed);
+    if (vfader(UI_SLD_CHMIX, 878, "MIX", 0.0f, 1.0f, &cm))
+      synth.params.chorus_mix.store(cm, std::memory_order_relaxed);
+    vval(878, TextFormat("%.0f", cm * 100));
+  }
+
+  // VCA stuff
+  vband_bar(970, 90, "VCA");
+  {
+    float mst = synth.params.master.load(std::memory_order_relaxed);
+    if (vfader(UI_SLD_MASTER, 998, "LEVEL", 0.0f, 1.0f, &mst))
+      synth.params.master.store(mst, std::memory_order_relaxed);
+    vval(998, TextFormat("%.0f", mst * 100));
+  }
+
+  // pizazz
+  DrawText("JUNO-X06", 1092, (int)(VB_Y + 56), 30, J_TEXT);
+  DrawRectangle(1092, (int)(VB_Y + 92), 152, 4, J_RED);
+}
+
 int main() {
   char patch_name[32] = "init";
 
@@ -191,7 +358,7 @@ int main() {
   for (int k = 0; k < NUM_KEYS; ++k)
     held_note[k] = -1;
 
-  InitWindow(880, 888, "SYNTH");
+  InitWindow(1280, 560, "SYNTH");
   SetTargetFPS(60);
 
   InitAudioDevice();
@@ -316,162 +483,75 @@ int main() {
     DrawText(track_strip, 10, 40, 18, RAYWHITE);
     DrawText(loop_text, 200, 40, 18, loop_color);
 
-    Layout L;
-    L.begin(66);
+    draw_voice_band(att_t, dec_t, sus_v, rel_t);
 
-    L.section("VOICE");
+    Layout LA;
+    LA.begin(10, RACK_Y, 410);
+
+    // METRO + BPM
+    LA.section("TRANSPORT");
     {
-      const int wv = synth.params.wave.load(std::memory_order_relaxed);
-      if (ui_button(UI_BTN_WAVE_0, L.item(60), "SINE", wv == 0))
-        synth.params.wave.store(0, std::memory_order_relaxed);
-      if (ui_button(UI_BTN_WAVE_1, L.item(60), "SAW", wv == 1))
-        synth.params.wave.store(1, std::memory_order_relaxed);
-      if (ui_button(UI_BTN_WAVE_2, L.item(60), "SQR", wv == 2))
-        synth.params.wave.store(2, std::memory_order_relaxed);
-
-      const bool bl = synth.params.blep.load(std::memory_order_relaxed);
-      if (ui_button(UI_BTN_BLEP, L.item(60), "BLEP", bl))
-        synth.params.blep.store(!bl, std::memory_order_relaxed);
-
-      float pw = synth.params.pulse_width.load(std::memory_order_relaxed);
-      L.label("PW");
-      if (ui_slider(UI_SLD_PW, L.item(110, 18), 0.05f, 0.95f, &pw))
-        synth.params.pulse_width.store(pw, std::memory_order_relaxed);
-      L.value(TextFormat("%.0f%%", pw * 100), GREEN, 45);
-    }
-    L.row();
-    {
-      float sub = synth.params.sub_lvl.load(std::memory_order_relaxed);
-      L.label("SUB");
-      if (ui_slider(UI_SLD_SUB, L.item(140, 18), 0.0f, 1.0f, &sub))
-        synth.params.sub_lvl.store(sub, std::memory_order_relaxed);
-      L.value(TextFormat("%.0f%%", sub * 100), GREEN, 48);
-
-      float noi = synth.params.noise_lvl.load(std::memory_order_relaxed);
-      L.label("NOISE");
-      if (ui_slider(UI_SLD_NOISE, L.item(140, 18), 0.0f, 1.0f, &noi))
-        synth.params.noise_lvl.store(noi, std::memory_order_relaxed);
-      L.value(TextFormat("%.0f%%", noi * 100), GREEN, 48);
-    }
-    L.row();
-
-    L.section("FILTER");
-    {
-      const bool fo = synth.params.filter_on.load(std::memory_order_relaxed);
-      if (ui_button(UI_BTN_FILT, L.item(60), "FILT", fo))
-        synth.params.filter_on.store(!fo, std::memory_order_relaxed);
-
-      const float cut = synth.params.cutoff.load(std::memory_order_relaxed);
-      float ct = exp_unmap(cut, 40.0f, 9000.0f);
-      L.label("CUT");
-      if (ui_slider(UI_SLD_CUT, L.item(160, 18), 0.0f, 1.0f, &ct))
-        synth.params.cutoff.store(exp_map(ct, 40.0f, 9000.0f),
-                                  std::memory_order_relaxed);
-      L.value(TextFormat("%.0fHz", exp_map(ct, 40.0f, 9000.0f)), GREEN, 62);
-
-      const float qv = synth.params.q.load(std::memory_order_relaxed);
-      float res = (1.6f - qv) / 1.55f;
-      L.label("RES");
-      if (ui_slider(UI_SLD_RES, L.item(110, 18), 0.0f, 1.0f, &res))
-        synth.params.q.store(1.6f - 1.55f * res, std::memory_order_relaxed);
-      L.value(TextFormat("%.0f%%", res * 100), GREEN, 45);
-
-      float ea = synth.params.env_amount.load(std::memory_order_relaxed);
-      L.label("ENV");
-      if (ui_slider(UI_SLD_ENVAMT, L.item(110, 18), 0.0f, 6000.0f, &ea))
-        synth.params.env_amount.store(ea, std::memory_order_relaxed);
-      L.value(TextFormat("%.0f", ea), GREEN, 45);
-    }
-    L.row();
-
-    L.section("LFO");
-    {
-      const int ld = synth.params.lfo_dest.load(std::memory_order_relaxed);
-      const char *dn = ld == 0 ? "PITCH" : ld == 1 ? "CUTOFF" : "PW";
-      if (ui_button(UI_BTN_LFODEST, L.item(110), TextFormat("LFO>%s", dn),
-                    true))
-        synth.params.lfo_dest.store((ld + 1) % 3, std::memory_order_relaxed);
-
-      const float lr = synth.params.lfo_rate.load(std::memory_order_relaxed);
-      float lt = exp_unmap(lr, 0.1f, 20.0f);
-      L.label("RATE");
-      if (ui_slider(UI_SLD_LFORATE, L.item(140, 18), 0.0f, 1.0f, &lt))
-        synth.params.lfo_rate.store(exp_map(lt, 0.1f, 20.0f),
-                                    std::memory_order_relaxed);
-      L.value(TextFormat("%.2fHz", exp_map(lt, 0.1f, 20.0f)), GREEN, 62);
-
-      float la = synth.params.lfo_amt.load(std::memory_order_relaxed);
-      L.label("AMT");
-      if (ui_slider(UI_SLD_LFOAMT, L.item(140, 18), 0.0f, 1.0f, &la))
-        synth.params.lfo_amt.store(la, std::memory_order_relaxed);
-      L.value(TextFormat("%.0f%%", la * 100), GREEN, 45);
-    }
-    L.row();
-
-    L.section("TRANSPORT");
-    {
-      // ROW 1: METRO, BPM, LOOP
       const bool metro = synth.params.metro_on.load(std::memory_order_relaxed);
-      if (ui_button(UI_BTN_METRO, L.item(80), "METRO", metro))
+      if (ui_button(UI_BTN_METRO, LA.item(64), "METRO", metro))
         synth.params.metro_on.store(!metro, std::memory_order_relaxed);
 
       float bpm_value = synth.params.bpm.load(std::memory_order_relaxed);
-      L.label("BPM");
-      if (ui_slider(UI_SLD_BPM, L.item(130, 18), 40.0f, 240.0f, &bpm_value))
+      LA.label("BPM");
+      if (ui_slider(UI_SLD_BPM, LA.item(110, 18), 40.0f, 240.0f, &bpm_value))
         synth.params.bpm.store(bpm_value, std::memory_order_relaxed);
-      L.value(TextFormat("%.0f", bpm_value), GREEN, 42);
+      LA.value(TextFormat("%.0f", bpm_value), J_LED, 40);
+    }
 
+    // PLAY/STOP
+    LA.row();
+    {
       float loop_value = synth.loop_lvl.load(std::memory_order_relaxed);
-      L.label("LOOP");
-      if (ui_slider(UI_SLD_LOOP, L.item(130, 18), 0.0f, 1.0f, &loop_value))
+      LA.label("LOOP");
+      if (ui_slider(UI_SLD_LOOP, LA.item(110, 18), 0.0f, 1.0f, &loop_value))
         synth.loop_lvl.store(loop_value, std::memory_order_relaxed);
-      L.value(TextFormat("%.0f%%", loop_value * 100), GREEN, 48);
+      LA.value(TextFormat("%.0f%%", loop_value * 100), J_LED, 44);
 
       const int lrh = synth.loop_run_hud.load(std::memory_order_relaxed);
       const char *lrt = lrh == 2 ? "PLAY" : lrh == 1 ? "ARM" : "STOP";
-
-      if (ui_button(UI_BTN_LOOPRUN, L.item(70), lrt, lrh == 2))
+      if (ui_button(UI_BTN_LOOPRUN, LA.item(60), lrt, lrh == 2))
         synth.loop_run.store(lrh == 0, std::memory_order_relaxed);
+    }
 
-      L.row();
-
-      // ROW 2: SEQ RUN, SEQ EDIT, GATE
+    // SEQUENCER STUFF
+    LA.row();
+    {
       const bool running = synth.seq_on.load(std::memory_order_relaxed);
-      if (ui_button(UI_BTN_SEQ_RUN, L.item(90), "SEQ RUN", running))
+      if (ui_button(UI_BTN_SEQ_RUN, LA.item(70), "SEQ RUN", running))
         synth.seq_on.store(!running, std::memory_order_relaxed);
 
-      if (ui_button(UI_BTN_SEQ_EDIT, L.item(90), "SEQ EDIT", seq_edit))
+      if (ui_button(UI_BTN_SEQ_EDIT, LA.item(70), "SEQ EDIT", seq_edit))
         seq_edit = !seq_edit;
 
-      // Stateless: atomic read every frame, atomic write only while dragging.
       float gate_value = synth.params.seq_gate.load(std::memory_order_relaxed);
-
-      L.label("GATE");
-      if (ui_slider(UI_SLD_GATE, L.item(140, 18), 0.05f, 1.0f, &gate_value))
+      LA.label("GATE");
+      if (ui_slider(UI_SLD_GATE, LA.item(90, 18), 0.05f, 1.0f, &gate_value))
         synth.params.seq_gate.store(gate_value, std::memory_order_relaxed);
+      LA.value(TextFormat("%.0f%%", gate_value * 100), J_LED, 44);
+    }
 
-      L.value(TextFormat("%.0f%%", gate_value * 100), GREEN, 48);
-
-      // ARPEGGIATOR CONTROLS
+    // ARP STUFF
+    LA.row();
+    {
       const bool ar = synth.params.arp_on.load(std::memory_order_relaxed);
-
-      if (ui_button(UI_BTN_ARP, L.item(70), "ARP", ar))
+      if (ui_button(UI_BTN_ARP, LA.item(50), "ARP", ar))
         synth.params.arp_on.store(!ar, std::memory_order_relaxed);
 
       const int am = synth.params.arp_mode.load(std::memory_order_relaxed);
       const char *mn = am == 0 ? "UP" : am == 1 ? "DOWN" : "UPDN";
-
-      if (ui_button(UI_BTN_ARPMODE, L.item(90), mn, true))
+      if (ui_button(UI_BTN_ARPMODE, LA.item(64), mn, true))
         synth.params.arp_mode.store((am + 1) % 3, std::memory_order_relaxed);
 
       const int ao = synth.params.arp_oct.load(std::memory_order_relaxed);
-
-      if (ui_button(UI_BTN_ARPOCT, L.item(60), TextFormat("OCT%d", ao), true))
+      if (ui_button(UI_BTN_ARPOCT, LA.item(54), TextFormat("OCT%d", ao), true))
         synth.params.arp_oct.store(ao % 3 + 1, std::memory_order_relaxed);
 
       const int ad = synth.params.arp_div.load(std::memory_order_relaxed);
-
-      if (ui_button(UI_BTN_ARPDIV, L.item(60),
+      if (ui_button(UI_BTN_ARPDIV, LA.item(54),
                     ad == 1   ? "1/16"
                     : ad == 2 ? "1/8"
                               : "1/4",
@@ -481,211 +561,165 @@ int main() {
                                              : 1,
                                    std::memory_order_relaxed);
     }
-    L.row();
 
-    L.section("TRACKS");
-
-    for (int t = 0; t < syn::NUM_TRACKS; ++t) {
-      if (ui_button(UI_BTN_TRK_0 + t, L.item(200), TextFormat("TRK %d", t + 1),
-                    sel == t))
-        sel = t;
-    }
-    L.row();
-
-    for (int t = 0; t < syn::NUM_TRACKS; ++t) {
-      const bool muted = synth.track_mute[t].load(std::memory_order_relaxed);
-
-      if (ui_button(UI_BTN_MUTE_0 + t, L.item(150), "MUTE", muted))
-        synth.track_mute[t].store(!muted, std::memory_order_relaxed);
-
-      if (ui_button(UI_BTN_CLR_0 + t, L.item(44), "CLR", false))
-        synth.loop_clear(t);
-    }
-
-    L.row();
-
-    for (int t = 0; t < syn::NUM_TRACKS; ++t) {
-      float lvl = synth.track_lvl[t].load(std::memory_order_relaxed);
-
-      if (ui_slider(UI_SLD_LVL_0 + t, L.item(200, 18), 0.0f, 1.5f, &lvl))
-        synth.track_lvl[t].store(lvl, std::memory_order_relaxed);
-    }
-    L.row();
-
-    // TRACK PAN
-    for (int t = 0; t < syn::NUM_TRACKS; ++t) {
-      float pan = synth.track_pan[t].load(std::memory_order_relaxed);
-
-      if (ui_slider(UI_SLD_PAN_0 + t, L.item(200, 18), 0.0f, 1.0f, &pan))
-        synth.track_pan[t].store(pan, std::memory_order_relaxed);
-    }
-    L.row();
-
-    L.section("FX");
+    // PATCH STUFF
+    LA.row();
+    LA.section("PATCH");
     {
-      const bool dist = synth.params.dist_on.load(std::memory_order_relaxed);
-      if (ui_button(UI_BTN_DIST, L.item(70), "DIST", dist))
-        synth.params.dist_on.store(!dist, std::memory_order_relaxed);
+      ui_textbox(UI_TXT_NAME, LA.item(150), patch_name, sizeof(patch_name));
 
-      float drive = synth.params.drive.load(std::memory_order_relaxed);
-      L.label("DRIVE");
-      if (ui_slider(UI_SLD_DRIVE, L.item(140, 18), 1.0f, 8.0f, &drive))
-        synth.params.drive.store(drive, std::memory_order_relaxed);
-      L.value(TextFormat("%.2f", drive), GREEN, 48);
-
-      const bool ch = synth.params.chorus_on.load(std::memory_order_relaxed);
-      if (ui_button(UI_BTN_CHOR, L.item(70), "CHOR", ch))
-        synth.params.chorus_on.store(!ch, std::memory_order_relaxed);
-
-      float cm = synth.params.chorus_mix.load(std::memory_order_relaxed);
-      L.label("MIX");
-      if (ui_slider(UI_SLD_CHMIX, L.item(120, 18), 0.0f, 1.0f, &cm))
-        synth.params.chorus_mix.store(cm, std::memory_order_relaxed);
-      L.value(TextFormat("%.0f%%", cm * 100), GREEN, 45);
-    }
-    L.row();
-    {
-      const bool dl = synth.params.delay_on.load(std::memory_order_relaxed);
-      if (ui_button(UI_BTN_DELAY, L.item(70), "DELAY", dl))
-        synth.params.delay_on.store(!dl, std::memory_order_relaxed);
-
-      float dtm = synth.params.delay_time.load(std::memory_order_relaxed);
-      L.label("TIME");
-      if (ui_slider(UI_SLD_DTIME, L.item(120, 18), 0.05f, 1.9f, &dtm))
-        synth.params.delay_time.store(dtm, std::memory_order_relaxed);
-      L.value(TextFormat("%.0fms", dtm * 1000), GREEN, 58);
-
-      float dfb = synth.params.delay_feedback.load(std::memory_order_relaxed);
-      L.label("FB");
-      if (ui_slider(UI_SLD_DFB, L.item(110, 18), 0.0f, 0.95f, &dfb))
-        synth.params.delay_feedback.store(dfb, std::memory_order_relaxed);
-      L.value(TextFormat("%.0f%%", dfb * 100), GREEN, 45);
-
-      float dmx = synth.params.delay_mix.load(std::memory_order_relaxed);
-      L.label("MIX");
-      if (ui_slider(UI_SLD_DMIX, L.item(110, 18), 0.0f, 1.0f, &dmx))
-        synth.params.delay_mix.store(dmx, std::memory_order_relaxed);
-      L.value(TextFormat("%.0f%%", dmx * 100), GREEN, 45);
-
-      const bool pg =
-          synth.params.delay_pingpong.load(std::memory_order_relaxed);
-
-      if (ui_button(UI_BTN_PONG, L.item(70), "PONG", pg))
-        synth.params.delay_pingpong.store(!pg, std::memory_order_relaxed);
-    }
-    L.row();
-    {
-      const bool comp = synth.params.comp_on.load(std::memory_order_relaxed);
-      if (ui_button(UI_BTN_COMP, L.item(70), "COMP", comp))
-        synth.params.comp_on.store(!comp, std::memory_order_relaxed);
-
-      float th = synth.params.comp_thresh.load(std::memory_order_relaxed);
-      L.label("TH");
-      if (ui_slider(UI_SLD_CTH, L.item(120, 18), 0.1f, 1.0f, &th))
-        synth.params.comp_thresh.store(th, std::memory_order_relaxed);
-
-      float ra = synth.params.comp_ratio.load(std::memory_order_relaxed);
-      L.label("RAT");
-      if (ui_slider(UI_SLD_CRA, L.item(120, 18), 1.0f, 10.0f, &ra))
-        synth.params.comp_ratio.store(ra, std::memory_order_relaxed);
-
-      const float gr = synth.comp_gr_hud.load(std::memory_order_relaxed);
-      L.label("GR");
-      Rectangle m = L.item(180, 18);
-      DrawRectangleRec(m, DARKGRAY);
-      DrawRectangle((int)m.x, (int)m.y, (int)(m.width * (1.0f - gr)),
-                    (int)m.height, ORANGE);
-      DrawRectangleLinesEx(m, 1, RAYWHITE);
-    }
-    L.row();
-    {
-      const bool verb = synth.params.reverb_on.load(std::memory_order_relaxed);
-      if (ui_button(UI_BTN_VERB, L.item(70), "VERB", verb))
-        synth.params.reverb_on.store(!verb, std::memory_order_relaxed);
-
-      float mix = synth.params.reverb_mix.load(std::memory_order_relaxed);
-      L.label("MIX");
-      if (ui_slider(UI_SLD_VMIX, L.item(100, 18), 0.0f, 1.0f, &mix))
-        synth.params.reverb_mix.store(mix, std::memory_order_relaxed);
-      L.value(TextFormat("%.0f%%", mix * 100), GREEN, 45);
-
-      float size = synth.params.reverb_size.load(std::memory_order_relaxed);
-      L.label("SIZE");
-      if (ui_slider(UI_SLD_VSIZE, L.item(100, 18), 0.2f, 0.98f, &size))
-        synth.params.reverb_size.store(size, std::memory_order_relaxed);
-      L.value(TextFormat("%.2f", size), GREEN, 45);
-
-      float damp = synth.params.reverb_damp.load(std::memory_order_relaxed);
-      L.label("DAMP");
-      if (ui_slider(UI_SLD_VDAMP, L.item(100, 18), 0.0f, 0.95f, &damp))
-        synth.params.reverb_damp.store(damp, std::memory_order_relaxed);
-      L.value(TextFormat("%.2f", damp), GREEN, 45);
-    }
-    L.row();
-
-    L.section("ENVELOPE");
-    {
-      L.label("ATT");
-      if (ui_slider(UI_SLD_ATT, L.item(90, 18), 0.0f, 1.0f, &att_t))
-        synth.params.attack_k.store(time_to_k(exp_map(att_t, 0.001f, 2.0f)),
-                                    std::memory_order_relaxed);
-      L.value(TextFormat("%.0fms", exp_map(att_t, 0.001f, 2.0f) * 1000), GREEN,
-              58);
-
-      L.label("DEC");
-      if (ui_slider(UI_SLD_DEC, L.item(90, 18), 0.0f, 1.0f, &dec_t))
-        synth.params.decay_k.store(time_to_k(exp_map(dec_t, 0.010f, 3.0f)),
-                                   std::memory_order_relaxed);
-      L.value(TextFormat("%.0fms", exp_map(dec_t, 0.010f, 3.0f) * 1000), GREEN,
-              58);
-
-      L.label("SUS");
-      if (ui_slider(UI_SLD_SUS, L.item(70, 18), 0.0f, 1.0f, &sus_v))
-        synth.params.sustain.store(sus_v, std::memory_order_relaxed);
-      L.value(TextFormat("%.0f%%", sus_v * 100), GREEN, 58);
-
-      L.label("REL");
-      if (ui_slider(UI_SLD_REL, L.item(90, 18), 0.0f, 1.0f, &rel_t))
-        synth.params.release_k.store(time_to_k(exp_map(rel_t, 0.010f, 5.0f)),
-                                     std::memory_order_relaxed);
-      L.value(TextFormat("%.0fms", exp_map(rel_t, 0.010f, 5.0f) * 1000), GREEN,
-              58);
-    }
-    L.row();
-
-    L.section("PATCH");
-    {
-      float mst = synth.params.master.load(std::memory_order_relaxed);
-      L.label("VOL");
-      if (ui_slider(UI_SLD_MASTER, L.item(110, 18), 0.0f, 1.0f, &mst))
-        synth.params.master.store(mst, std::memory_order_relaxed);
-      L.value(TextFormat("%.0f%%", mst * 100), GREEN, 48);
-
-      ui_textbox(UI_TXT_NAME, L.item(170), patch_name, sizeof(patch_name));
-
-      if (ui_button(UI_BTN_SAVE, L.item(70), "SAVE", false)) {
+      if (ui_button(UI_BTN_SAVE, LA.item(50), "SAVE", false)) {
         if (patch_name[0] != 0) {
           ensure_patch_dir();
           save_patch(synth, TextFormat("patches/%s.txt", patch_name));
         }
       }
-
-      if (ui_button(UI_BTN_LOAD, L.item(70), "LOAD", false)) {
+      if (ui_button(UI_BTN_LOAD, LA.item(50), "LOAD", false)) {
         if (load_patch(synth, TextFormat("patches/%s.txt", patch_name)))
           reseed_adsr(att_t, dec_t, sus_v, rel_t);
       }
-
-      if (ui_button(UI_BTN_PREV, L.item(40), "<", false)) {
+      if (ui_button(UI_BTN_PREV, LA.item(26), "<", false)) {
         patch_step(patch_name, sizeof(patch_name), -1);
         if (load_patch(synth, TextFormat("patches/%s.txt", patch_name)))
           reseed_adsr(att_t, dec_t, sus_v, rel_t);
       }
-
-      if (ui_button(UI_BTN_NEXT, L.item(40), ">", false)) {
+      if (ui_button(UI_BTN_NEXT, LA.item(26), ">", false)) {
         patch_step(patch_name, sizeof(patch_name), +1);
         if (load_patch(synth, TextFormat("patches/%s.txt", patch_name)))
           reseed_adsr(att_t, dec_t, sus_v, rel_t);
       }
+    }
+
+    Layout LB;
+    LB.begin(440, RACK_Y, 400);
+
+    LB.section("TRACKS");
+    for (int t = 0; t < syn::NUM_TRACKS; ++t) {
+      if (ui_button(UI_BTN_TRK_0 + t, LB.item(90), TextFormat("TRK %d", t + 1),
+                    sel == t))
+        sel = t;
+    }
+
+    // TRACK CONTROLS
+    LB.row();
+    for (int t = 0; t < syn::NUM_TRACKS; ++t) {
+      Rectangle cell = LB.item(90);
+      const Rectangle rm{cell.x, cell.y, 50.0f, cell.height};
+      const Rectangle rc{cell.x + 54.0f, cell.y, 36.0f, cell.height};
+
+      const bool muted = synth.track_mute[t].load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_MUTE_0 + t, rm, "MUTE", muted))
+        synth.track_mute[t].store(!muted, std::memory_order_relaxed);
+      if (ui_button(UI_BTN_CLR_0 + t, rc, "CLR", false))
+        synth.loop_clear(t);
+    }
+
+    LB.row();
+    for (int t = 0; t < syn::NUM_TRACKS; ++t) {
+      float lvl = synth.track_lvl[t].load(std::memory_order_relaxed);
+      if (hfader(UI_SLD_LVL_0 + t, LB.item(90, 18), 0.0f, 1.5f, &lvl, "LVL"))
+        synth.track_lvl[t].store(lvl, std::memory_order_relaxed);
+    }
+    LB.row();
+    LB.pad(12);
+
+    for (int t = 0; t < syn::NUM_TRACKS; ++t) {
+      float pan = synth.track_pan[t].load(std::memory_order_relaxed);
+      if (hfader(UI_SLD_PAN_0 + t, LB.item(90, 18), 0.0f, 1.0f, &pan, "PAN"))
+        synth.track_pan[t].store(pan, std::memory_order_relaxed);
+    }
+
+    // FX STUFF
+    Layout LC;
+    LC.begin(860, RACK_Y, 410);
+
+    LC.section("FX");
+
+    // DISTORTION STUFF
+    {
+      const bool dist = synth.params.dist_on.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_DIST, LC.item(56), "DIST", dist))
+        synth.params.dist_on.store(!dist, std::memory_order_relaxed);
+
+      float drive = synth.params.drive.load(std::memory_order_relaxed);
+      if (hfader(UI_SLD_DRIVE, LC.item(64, 18), 1.0f, 8.0f, &drive, "DRIVE"))
+        synth.params.drive.store(drive, std::memory_order_relaxed);
+      LC.value(TextFormat("%.2f", drive), J_LED, 44);
+    }
+
+    // DELAY STUFF
+    LC.pad(12);
+    LC.row();
+    {
+      const bool dl = synth.params.delay_on.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_DELAY, LC.item(56), "DELAY", dl))
+        synth.params.delay_on.store(!dl, std::memory_order_relaxed);
+
+      float dtm = synth.params.delay_time.load(std::memory_order_relaxed);
+      if (hfader(UI_SLD_DTIME, LC.item(64, 18), 0.05f, 1.9f, &dtm, "TIME"))
+        synth.params.delay_time.store(dtm, std::memory_order_relaxed);
+
+      float dfb = synth.params.delay_feedback.load(std::memory_order_relaxed);
+      if (hfader(UI_SLD_DFB, LC.item(64, 18), 0.0f, 0.95f, &dfb, "FB"))
+        synth.params.delay_feedback.store(dfb, std::memory_order_relaxed);
+
+      float dmx = synth.params.delay_mix.load(std::memory_order_relaxed);
+      if (hfader(UI_SLD_DMIX, LC.item(64, 18), 0.0f, 1.0f, &dmx, "MIX"))
+        synth.params.delay_mix.store(dmx, std::memory_order_relaxed);
+
+      const bool pg =
+          synth.params.delay_pingpong.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_PONG, LC.item(48), "PONG", pg))
+        synth.params.delay_pingpong.store(!pg, std::memory_order_relaxed);
+    }
+
+    // COMPRESSOR STFF
+    LC.pad(12);
+    LC.row();
+    {
+      const bool comp = synth.params.comp_on.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_COMP, LC.item(56), "COMP", comp))
+        synth.params.comp_on.store(!comp, std::memory_order_relaxed);
+
+      float th = synth.params.comp_thresh.load(std::memory_order_relaxed);
+      if (hfader(UI_SLD_CTH, LC.item(64, 18), 0.1f, 1.0f, &th, "TH"))
+        synth.params.comp_thresh.store(th, std::memory_order_relaxed);
+
+      float ra = synth.params.comp_ratio.load(std::memory_order_relaxed);
+      if (hfader(UI_SLD_CRA, LC.item(64, 18), 1.0f, 10.0f, &ra, "RATIO"))
+        synth.params.comp_ratio.store(ra, std::memory_order_relaxed);
+
+      const float gr = synth.comp_gr_hud.load(std::memory_order_relaxed);
+      Rectangle m = LC.item(100, 18);
+      DrawRectangleRec(m, J_SLOT);
+      DrawRectangle((int)m.x, (int)m.y, (int)(m.width * (1.0f - gr)),
+                    (int)m.height, J_LED);
+      DrawRectangleLinesEx(m, 1, J_HAIR);
+
+      const int tw = MeasureText("GR", 10);
+      DrawText("GR", (int)(m.x + m.width / 2 - tw * 0.5),
+               (int)(m.y + m.height + 7), 10, J_TEXT);
+    }
+
+    // REVERB STUFF
+    LC.pad(12);
+    LC.row();
+    {
+      const bool verb = synth.params.reverb_on.load(std::memory_order_relaxed);
+      if (ui_button(UI_BTN_VERB, LC.item(56), "VERB", verb))
+        synth.params.reverb_on.store(!verb, std::memory_order_relaxed);
+
+      float mix = synth.params.reverb_mix.load(std::memory_order_relaxed);
+      if (hfader(UI_SLD_VMIX, LC.item(64, 18), 0.0f, 1.0f, &mix, "MIX"))
+        synth.params.reverb_mix.store(mix, std::memory_order_relaxed);
+
+      float size = synth.params.reverb_size.load(std::memory_order_relaxed);
+      if (hfader(UI_SLD_VSIZE, LC.item(64, 18), 0.2f, 0.98f, &size, "SIZE"))
+        synth.params.reverb_size.store(size, std::memory_order_relaxed);
+
+      float damp = synth.params.reverb_damp.load(std::memory_order_relaxed);
+      if (hfader(UI_SLD_VDAMP, LC.item(64, 18), 0.0f, 0.95f, &damp, "DAMP"))
+        synth.params.reverb_damp.store(damp, std::memory_order_relaxed);
     }
 
     EndDrawing();

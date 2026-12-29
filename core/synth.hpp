@@ -166,7 +166,7 @@ public:
   std::atomic<int> seq_step_hud{0};
 
   std::atomic<int> loop_state_hud{LOOP_EMPTY}; // audio thread writes, UI reads
-  std::atomic<float> loop_lvl{1.0f};           // add to Params if you prefer
+  std::atomic<float> loop_lvl{1.0f};
   std::atomic<int> loop_pending_hud{-1};
   std::atomic<bool> track_mute[NUM_TRACKS]{};
   std::atomic<float> track_lvl[NUM_TRACKS]{1.0f, 1.0f, 1.0f, 1.0f};
@@ -271,7 +271,6 @@ public:
 
             const int snapped = std::min(LOOP_MAX, (int)(beats * spb + 0.5f));
 
-            // Silence the newly extended portion of the loop.
             for (int z = loop_len; z < snapped; ++z) {
               track_buf[rec_track][z] = 0.0f;
               track_buf_r[rec_track][z] = 0.0f;
@@ -368,8 +367,8 @@ public:
     const bool comp_on_l = params.comp_on.load(std::memory_order_relaxed);
     const float cth = params.comp_thresh.load(std::memory_order_relaxed);
     const float cra = params.comp_ratio.load(std::memory_order_relaxed);
-    constexpr float COMP_ATT = 0.0045f;  // ~5ms reach
-    constexpr float COMP_REL = 0.00023f; // ~100ms let-go
+    constexpr float COMP_ATT = 0.0045f;
+    constexpr float COMP_REL = 0.00023f;
 
     const bool verb_on_l = params.reverb_on.load(std::memory_order_relaxed);
     const float verb_mix = params.reverb_mix.load(std::memory_order_relaxed);
@@ -635,7 +634,7 @@ public:
         l += delay_mix * echo;
         r += delay_mix * echo_r;
 
-        delay_write = (delay_write + 1) % DELAY_LEN; // ONE index, two tapes
+        delay_write = (delay_write + 1) % DELAY_LEN;
       }
 
       if (verb_on_l) {
@@ -682,7 +681,6 @@ public:
 
         l += verb_mix * wet;
 
-        // ---- right engine: own state, same lengths (ST-4 adds +23) ----
         const float vin_r = r * 0.2f;
         float wet_r = 0.0f;
 
@@ -709,7 +707,7 @@ public:
             ap_pos_r[a] = 0;
         }
 
-        if (!std::isfinite(wet_r)) { // right airbag zeroes RIGHT arrays only
+        if (!std::isfinite(wet_r)) {
           for (int cb = 0; cb < VERB_COMBS; ++cb) {
             comb_lp_r[cb] = 0.0f;
             for (int z = 0; z < COMB_MAX + STEREO_SPREAD; ++z)
@@ -725,7 +723,7 @@ public:
       }
 
       if (beat_edge) {
-        beat_edge = false; // Consume the beat edge here
+        beat_edge = false; // consume the beat edge
 
         if (pending == LOOP_REC) {
           lstate = LOOP_REC;
@@ -736,7 +734,6 @@ public:
 
       if (lstate == LOOP_REC) {
 
-        // First recording: overwrite the target tape.
         track_buf[rec_track][loop_pos] = l;
         track_buf_r[rec_track][loop_pos] = r;
         ++loop_pos;
@@ -864,7 +861,7 @@ public:
             seq_last = n;
 
             if (seq_gate >= 0.999f) {
-              gate_timer = 0; // legato: legacy path, untouched
+              gate_timer = 0;
             } else {
               int gt = (int)(seq_gate * SAMPLE_RATE * 15.0f / bpm);
               if (gt < 1)
